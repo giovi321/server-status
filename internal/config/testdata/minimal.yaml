@@ -1,0 +1,6 @@
+node: host1
+sinks:
+  - type: mqtt
+    host: 192.0.2.10
+    username: mqtt
+    password: ${TEST_MQTT_PASSWORD}
