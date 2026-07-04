@@ -8,10 +8,10 @@ import (
 
 func TestSanitize(t *testing.T) {
 	cases := map[string]string{
-		"Host1":       "host1",
-		"host.lan":       "host-lan",
-		"weird__Name!!":  "weird-name",
-		"--edges--":      "edges",
+		"Host1":      "host1",
+		"host.lan":      "host-lan",
+		"weird__Name!!": "weird-name",
+		"--edges--":     "edges",
 	}
 	for in, want := range cases {
 		if got := Sanitize(in); got != want {
