@@ -4,45 +4,49 @@ A single Go binary that autodetects a Linux host's metrics and publishes them to
 
 This is the Go rewrite of the original Python `server-status` tool, which is archived at [giovi321/server-status](https://github.com/giovi321/server-status).
 
+**Documentation: https://giovi321.github.io/server-status-go**
+
 ## Status
 
-Under active development. The foundation and the core auto-detected collectors are done and validated against a live Home Assistant. Storage health, GPU, docker, webhook parity, and the self-update button are on the roadmap below.
+Feature-complete, released as `v1.0.0`. All collectors, MQTT and webhook sinks, the HTTP/MQTT control surface, self-update, and reliability hardening are implemented and validated against a live Home Assistant.
 
 ## What it does
 
-From a minimal YAML config, the agent detects what a host can report and publishes only sensors that have data, so a VPS never shows temperature, GPU, or RAID entities. Each host becomes one MQTT device in Home Assistant with short, human-readable entity names.
+From a minimal YAML config, the agent detects what a host can report and publishes only the metrics that have data, so a VPS never shows temperature, GPU, or RAID entities. Each host becomes one MQTT device in Home Assistant with short, human-readable entity names.
 
-Collectors available today (all auto-detected):
+Collectors (all auto-detected):
 
-- CPU usage and temperature (read from `/sys/class/hwmon`, no lm-sensors dependency)
-- Memory and swap usage
-- Load average (1/5/15m) and uptime
-- Filesystems per real mount: usage (df-style), used and total bytes, inode usage, filesystem type, and a read-only flag, with pseudo and network-mount hardening
+- CPU usage, memory and swap, load average (1/5/15m), and uptime
+- Filesystems per real mount: usage, used and total bytes, inode usage, type, and a read-only flag
 - Network per interface: rx/tx throughput and link state
-- APT upgradable count, security-update count, and reboot-required
+- Temperatures from `/sys/class/hwmon` (no lm-sensors dependency)
+- APT upgradable and security-update counts, and reboot-required
 - systemd failed-unit count and list
+- SMART per disk: health, temperature, wear, and identity (ATA and NVMe)
+- mdadm arrays, ZFS pools, and NVIDIA GPUs
+- Docker inventory plus a non-destructive registry-digest update scan
+- Agent last-seen heartbeat and version
 
-Planned (see `docs/superpowers/`):
+Also included:
 
-- Device hierarchy: disks, GPUs, RAID arrays, and docker as sub-devices, and optional host-to-host nesting so VMs appear under their physical machine
-- Storage health: SMART attributes and disk serials, mdadm, ZFS, btrfs
-- GPU (nvidia) and a non-destructive docker update scan (registry digest compare)
-- Webhook parity alongside MQTT (to drive n8n as an alternative to Home Assistant)
-- A Home Assistant button to self-update the agent, backed by a GitHub Releases pipeline
-- Reliability hardening (systemd watchdog, cached slow collectors)
+- **Device hierarchy**: disks, GPUs, RAID arrays, pools, and docker as sub-devices, plus optional host-to-host nesting so a VM appears under its physical machine
+- **MQTT and webhook parity**: the same snapshot is POSTed to a webhook, to drive n8n as an alternative to Home Assistant
+- **Self-update**: a Home Assistant button (or a control command) pulls the latest release, verifies its checksum, and swaps the binary atomically
+- **Control surface**: refresh, restart, and update over HTTP or MQTT, plus a read-only HTTP snapshot endpoint
+- **Reliability**: per-collector timeouts and panic isolation, a systemd sd_notify watchdog, and a `--purge` uninstall that removes the host from Home Assistant cleanly
 
 ## How it works
 
-Collectors produce a normalized in-memory snapshot of metrics. A sink renders that snapshot to a transport. Today the MQTT sink publishes retained Home Assistant discovery, per-metric state, and an availability LWT, with auto-reconnect. Each collector splits a pure parser (fixture-tested, cross-platform) from a thin Linux reader.
+Collectors produce a normalized in-memory snapshot of metrics. One or more sinks render that snapshot to a transport. The MQTT sink publishes retained Home Assistant discovery, per-metric state, and an availability LWT, with auto-reconnect; the webhook sink POSTs the same snapshot as JSON. Each collector splits a pure parser (fixture-tested, cross-platform) from a thin Linux reader.
 
 ## Requirements
 
-- Debian or Ubuntu Linux (systemd)
-- The binary is static; no runtime dependencies. Optional tools are used when present (`smartctl`, `nvidia-smi`, docker, and similar are used by later collectors)
+- Debian or Ubuntu Linux (systemd), amd64 or arm64
+- The binary is static, with no runtime dependencies. Optional tools are used when present (`smartctl`, `nvidia-smi`, `docker`, `zpool`, and similar)
 
 ## Install
 
-Build from source (needs Go 1.22+):
+Download a release binary from the [releases page](https://github.com/giovi321/server-status-go/releases), or build from source (Go 1.22+):
 
 ```bash
 go build -o server-status ./cmd/server-status
@@ -57,12 +61,14 @@ Preview what a host would publish without connecting to a broker:
 ./server-status -c /etc/server-status/config.yaml --dump-detected
 ```
 
+See the [documentation](https://giovi321.github.io/server-status-go) for the full configuration reference, the metrics catalog, and the Home Assistant, control, and reliability guides.
+
 ## Configuration
 
 Minimal config (everything else autodetects):
 
 ```yaml
-node: myhost            # short device name; defaults to the hostname
+node:                    # short device name; defaults to the hostname
 sinks:
   - type: mqtt
     host: 192.0.2.10
@@ -70,13 +76,9 @@ sinks:
     password: ${MQTT_PASSWORD}   # interpolated from the environment
 ```
 
-## Home Assistant
-
-Each host is published as a single MQTT device via Home Assistant discovery (default prefix `homeassistant`). Entities use `has_entity_name`, so names stay short (for example a device `myhost` with a `CPU usage` entity, `sensor.myhost_cpu_usage`). Serial numbers and other identifiers are kept out of display names.
-
 ## Development
 
-Design specs and implementation plans live under `docs/superpowers/`. Parsers are unit-tested with fixtures and run on any OS; the collectors that read `/proc` and `/sys` are exercised on Linux.
+Design specs and implementation plans live under `docs/superpowers/`. The documentation site source is under `docs/`. Parsers are unit-tested with fixtures and run on any OS; the collectors that read `/proc` and `/sys` are exercised on Linux.
 
 ```bash
 go test ./...
