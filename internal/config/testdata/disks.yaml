@@ -1,0 +1,7 @@
+node: host1
+disks:
+  "WD-WMC4N1234567": "Parity"
+sinks:
+  - type: mqtt
+    host: 192.0.2.10
+    password: ${TEST_MQTT_PASSWORD}
