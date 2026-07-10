@@ -1,0 +1,16 @@
+node: host3
+sinks:
+  - type: mqtt
+    host: 192.0.2.10
+    username: mqtt
+    password: ${TEST_MQTT_PASSWORD}
+rsnapshot:
+  stuck_after: 6h
+  margin: 4h
+  configs:
+    - path: /etc/rsnapshot.conf
+    - path: /etc/rsnapshot-host1.conf
+      name: host1
+      max_age:
+        daily: 26h
+        weekly: 200h
