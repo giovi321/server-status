@@ -79,6 +79,10 @@ export default defineConfig({
           ],
         },
         {
+          label: 'Integrations',
+          items: [{ label: 'Panopticon', link: '/integrations/panopticon/' }],
+        },
+        {
           label: 'Reliability',
           items: [
             { label: 'systemd and watchdog', link: '/reliability/systemd/' },

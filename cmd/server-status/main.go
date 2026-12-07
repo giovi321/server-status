@@ -17,6 +17,7 @@ import (
 	"github.com/giovi321/server-status/internal/control"
 	"github.com/giovi321/server-status/internal/detect"
 	"github.com/giovi321/server-status/internal/ident"
+	"github.com/giovi321/server-status/internal/panopticon"
 	"github.com/giovi321/server-status/internal/sink"
 	"github.com/giovi321/server-status/internal/update"
 	"github.com/giovi321/server-status/internal/version"
@@ -49,6 +50,18 @@ func main() {
 	}
 	hostname, _ := os.Hostname()
 	dev := ident.Identify(cfg, hostname)
+
+	if flag.NArg() > 0 {
+		switch flag.Arg(0) {
+		case "maintenance":
+			if err := runMaintenance(cfg, dev.Node, flag.Args()[1:]); err != nil {
+				log.Fatalf("maintenance: %v", err)
+			}
+			return
+		default:
+			log.Fatalf("unknown command %q", flag.Arg(0))
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -96,11 +109,32 @@ func main() {
 		return command.Result{OK: true, Message: "updated to " + rel.Version + ", restarting"}
 	})
 
+	// The Panopticon agent contract (off unless configured): what the agent
+	// says about itself in the retained manifest and the lifecycle events.
+	started := time.Now()
+	pano := panopticon.Info{
+		Node: dev.Node, Hostname: hostname, Kind: cfg.Panopticon.Kind, Parent: dev.Parent,
+		Address: cfg.Panopticon.Address, Tags: cfg.Panopticon.Tags, Doc: cfg.Panopticon.Doc,
+		Version: version.Version, Interval: time.Duration(*loopSecs) * time.Second,
+		Started: started, Commands: disp.Names(),
+	}
+	if bt, ok := panopticon.BootTime(); ok {
+		pano.Boot = bt
+	}
+	panoOn := cfg.Panopticon.Enabled
+
 	var sinks []sink.Sink
 	for _, sc := range cfg.Sinks {
 		switch sc.Type {
 		case "mqtt":
-			sinks = append(sinks, sink.NewMQTT(sc, dev, disp))
+			mq := sink.NewMQTT(sc, dev, disp)
+			if panoOn {
+				mq.SetPanopticonPurge()
+				if !*purge {
+					mq.SetPanopticonManifest(func() ([]byte, error) { return pano.Manifest(time.Now()) })
+				}
+			}
+			sinks = append(sinks, mq)
 		case "webhook":
 			sinks = append(sinks, sink.NewWebhook(sc))
 		default:
@@ -120,6 +154,12 @@ func main() {
 		connected = append(connected, sk)
 	}
 	sinks = connected
+	var mqttSinks []*sink.MQTT
+	for _, sk := range sinks {
+		if mq, ok := sk.(*sink.MQTT); ok {
+			mqttSinks = append(mqttSinks, mq)
+		}
+	}
 	if len(sinks) == 0 {
 		log.Fatal("all sinks failed to connect")
 	}
@@ -193,6 +233,19 @@ func main() {
 		watchdog.Ping()
 	}
 
+	// panoEvent sends one lifecycle event to every connected MQTT sink.
+	panoEvent := func(body []byte, err error) {
+		if !panoOn || *once || err != nil {
+			return
+		}
+		for _, mq := range mqttSinks {
+			if err := mq.PublishPanopticonEvent(body); err != nil {
+				log.Printf("panopticon event: %v", err)
+			}
+		}
+	}
+	panoEvent(pano.StartEvent(time.Now()))
+
 	cycle()
 	if *once {
 		return
@@ -222,6 +275,11 @@ func main() {
 		select {
 		case <-ctx.Done():
 			log.Print("shutting down")
+			// Before the deferred Close publishes offline, so Panopticon
+			// reads the offline as planned.
+			if panoOn {
+				panoEvent(panopticon.ShutdownEvent(time.Now(), panopticon.SystemStopping()))
+			}
 			return
 		case <-ticker.C:
 			cycle()
@@ -229,4 +287,34 @@ func main() {
 			cycle()
 		}
 	}
+}
+
+// runMaintenance publishes a planned-maintenance request for this node to
+// every MQTT sink: "maintenance on [--for 2h] [--reason text]" or
+// "maintenance off". It uses its own MQTT connection, so it works while the
+// agent runs and does not disturb it.
+func runMaintenance(cfg config.Config, node string, args []string) error {
+	if !cfg.Panopticon.Enabled {
+		return fmt.Errorf("the panopticon section of the config is not enabled")
+	}
+	body, err := panopticon.ParseMaintenance(args, time.Now())
+	if err != nil {
+		return err
+	}
+	sent := 0
+	for _, sc := range cfg.Sinks {
+		if sc.Type != "mqtt" {
+			continue
+		}
+		topic := panopticon.MaintenanceTopic(sc.BaseTopic, node)
+		if err := sink.PublishOnce(sc, "server-status-"+node+"-cli", topic, body, true); err != nil {
+			return fmt.Errorf("%s:%d: %w", sc.Host, sc.Port, err)
+		}
+		sent++
+	}
+	if sent == 0 {
+		return fmt.Errorf("no mqtt sink configured")
+	}
+	fmt.Println(string(body))
+	return nil
 }

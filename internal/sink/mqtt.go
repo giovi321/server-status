@@ -14,6 +14,7 @@ import (
 	"github.com/giovi321/server-status/internal/config"
 	"github.com/giovi321/server-status/internal/ha"
 	"github.com/giovi321/server-status/internal/model"
+	"github.com/giovi321/server-status/internal/panopticon"
 )
 
 // MQTT publishes snapshots to an MQTT broker with Home Assistant discovery.
@@ -26,6 +27,31 @@ type MQTT struct {
 	mu         sync.Mutex
 	// discovered tracks which metric keys have had discovery published this connection.
 	discovered map[string]bool
+	// manifest, when set, renders the retained Panopticon manifest published
+	// on every (re)connect. Nil keeps the Panopticon topics untouched.
+	manifest func() ([]byte, error)
+	// panoPurge marks the integration on, for Purge.
+	panoPurge bool
+}
+
+// SetPanopticonPurge makes Purge also clear the retained Panopticon topics.
+func (m *MQTT) SetPanopticonPurge() { m.panoPurge = true }
+
+// SetPanopticonManifest switches on the Panopticon manifest. Call it before
+// Connect.
+func (m *MQTT) SetPanopticonManifest(fn func() ([]byte, error)) { m.manifest = fn }
+
+// PublishPanopticonEvent publishes a lifecycle event (non-retained) and waits
+// briefly for it to leave, so a shutdown event goes out before offline.
+func (m *MQTT) PublishPanopticonEvent(body []byte) error {
+	if m.client == nil || !m.client.IsConnected() {
+		return fmt.Errorf("mqtt sink not connected; skipping panopticon event for %s", m.dev.Node)
+	}
+	tok := m.client.Publish(panopticon.EventTopic(m.sc.BaseTopic, m.dev.Node), byte(m.sc.QoS), false, body)
+	if !tok.WaitTimeout(2 * time.Second) {
+		return fmt.Errorf("panopticon event for %s: publish timed out", m.dev.Node)
+	}
+	return tok.Error()
 }
 
 // discoveryDedupKey identifies a distinct discovered entity. It MUST include
@@ -65,6 +91,11 @@ func (m *MQTT) Connect() error {
 		m.discovered = map[string]bool{}
 		m.mu.Unlock()
 		c.Publish(m.availTopic, byte(m.sc.QoS), true, "online")
+		if m.manifest != nil {
+			if body, err := m.manifest(); err == nil {
+				c.Publish(panopticon.ManifestTopic(m.sc.BaseTopic, m.dev.Node), byte(m.sc.QoS), true, body)
+			}
+		}
 		if m.disp != nil {
 			c.Subscribe(m.sc.BaseTopic+"/"+m.dev.Node+"/cmd/+", byte(m.sc.QoS), func(_ mqtt.Client, msg mqtt.Message) {
 				if msg.Retained() {
@@ -240,6 +271,13 @@ func (m *MQTT) Purge(snap model.Snapshot) error {
 	// 3) The update entity's state is retained too, so clear it or it outlives
 	//    the device it described.
 	clear(ha.AgentUpdateTopic(m.sc.BaseTopic, m.dev.Node))
+	// The Panopticon manifest and maintenance request are retained as well.
+	// Cleared only when the integration is on, so a host that never used it
+	// sees no new topics.
+	if m.panoPurge {
+		clear(panopticon.ManifestTopic(m.sc.BaseTopic, m.dev.Node))
+		clear(panopticon.MaintenanceTopic(m.sc.BaseTopic, m.dev.Node))
+	}
 
 	// 4) Availability last, then graceful disconnect (no LWT republish).
 	clear(m.availTopic)

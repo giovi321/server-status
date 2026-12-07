@@ -2,6 +2,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 
@@ -36,6 +37,22 @@ type Config struct {
 	Control         ControlConfig     `yaml:"control"`
 	Update          UpdateConfig      `yaml:"update"`
 	Rsnapshot       RsnapshotConfig   `yaml:"rsnapshot"`
+	Panopticon      PanopticonConfig  `yaml:"panopticon"`
+}
+
+// PanopticonConfig switches on the Panopticon agent contract: a retained
+// manifest, lifecycle events and the maintenance command. Off by default;
+// with it off the agent publishes nothing Panopticon-specific.
+type PanopticonConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// Kind is host, vm or container. Default host.
+	Kind string `yaml:"kind"`
+	// Address is how Panopticon reaches the host (IP or DNS name).
+	Address string `yaml:"address"`
+	// Tags are free labels copied to the Panopticon map node.
+	Tags []string `yaml:"tags"`
+	// Doc is the path of the documentation note for this host.
+	Doc string `yaml:"doc"`
 }
 
 // RsnapshotEntry selects one rsnapshot config file to monitor. Name overrides
@@ -103,7 +120,22 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 	cfg.applyDefaults()
+	if err := cfg.validate(); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+func (c Config) validate() error {
+	if !c.Panopticon.Enabled {
+		return nil
+	}
+	switch c.Panopticon.Kind {
+	case "host", "vm", "container":
+	default:
+		return fmt.Errorf("panopticon.kind %q: must be host, vm or container", c.Panopticon.Kind)
+	}
+	return nil
 }
 
 func (c *Config) applyDefaults() {
@@ -133,6 +165,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Rsnapshot.StuckAfter == "" {
 		c.Rsnapshot.StuckAfter = "12h"
+	}
+	if c.Panopticon.Kind == "" {
+		c.Panopticon.Kind = "host"
 	}
 	if c.Rsnapshot.Margin == "" {
 		c.Rsnapshot.Margin = "8h"
