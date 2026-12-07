@@ -1,0 +1,196 @@
+package sink
+
+import (
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	mqtt "github.com/eclipse/paho.mqtt.golang"
+	mochi "github.com/mochi-mqtt/server/v2"
+	"github.com/mochi-mqtt/server/v2/hooks/auth"
+	"github.com/mochi-mqtt/server/v2/listeners"
+
+	"github.com/giovi321/server-status/internal/command"
+	"github.com/giovi321/server-status/internal/config"
+	"github.com/giovi321/server-status/internal/model"
+	"github.com/giovi321/server-status/internal/panopticon"
+)
+
+type seen struct {
+	topic    string
+	body     string
+	retained bool
+}
+
+// broker starts an in-process MQTT broker and returns its port.
+func broker(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	addr := ln.Addr().String()
+	ln.Close()
+	b := mochi.New(nil)
+	if err := b.AddHook(new(auth.AllowHook), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddListener(listeners.NewTCP(listeners.Config{ID: "t", Address: addr})); err != nil {
+		t.Fatal(err)
+	}
+	go b.Serve()
+	t.Cleanup(func() { b.Close() })
+	return port
+}
+
+// watch subscribes to everything under the base topic and records it in order.
+func watch(t *testing.T, port int, id string) (func() []seen, func()) {
+	t.Helper()
+	var mu sync.Mutex
+	var got []seen
+	opts := mqtt.NewClientOptions().AddBroker("tcp://127.0.0.1:" + strconv.Itoa(port)).SetClientID(id)
+	c := mqtt.NewClient(opts)
+	if tok := c.Connect(); !tok.WaitTimeout(5*time.Second) || tok.Error() != nil {
+		t.Fatalf("watcher connect: %v", tok.Error())
+	}
+	tok := c.Subscribe("server-status/#", 1, func(_ mqtt.Client, m mqtt.Message) {
+		mu.Lock()
+		got = append(got, seen{m.Topic(), string(m.Payload()), m.Retained()})
+		mu.Unlock()
+	})
+	if !tok.WaitTimeout(5*time.Second) || tok.Error() != nil {
+		t.Fatalf("watcher subscribe: %v", tok.Error())
+	}
+	return func() []seen {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]seen(nil), got...)
+		}, func() {
+			c.Disconnect(100)
+		}
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if ok() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func index(msgs []seen, pred func(seen) bool) int {
+	for i, m := range msgs {
+		if pred(m) {
+			return i
+		}
+	}
+	return -1
+}
+
+// With the integration on, the sink publishes the manifest retained on
+// connect, and a shutdown event goes out before the offline that Close sends,
+// so Panopticon reads that offline as planned.
+func TestPanopticonManifestAndShutdownOrder(t *testing.T) {
+	port := broker(t)
+	got, stop := watch(t, port, "watcher")
+	defer stop()
+
+	sc := config.SinkConfig{Host: "127.0.0.1", Port: port, BaseTopic: "server-status", DiscoveryPrefix: "homeassistant"}
+	dev := model.Device{Node: "web-vm", Name: "web-vm", Identifier: "server-status-web-vm"}
+	m := NewMQTT(sc, dev, command.New())
+	info := panopticon.Info{Node: "web-vm", Kind: "vm", Version: "v1.5.0", Interval: time.Minute, Started: time.Now()}
+	m.SetPanopticonManifest(func() ([]byte, error) { return info.Manifest(time.Now()) })
+	if err := m.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "manifest", func() bool {
+		return index(got(), func(s seen) bool { return s.topic == "server-status/web-vm/panopticon/manifest" }) >= 0
+	})
+
+	body, _ := panopticon.ShutdownEvent(time.Now(), true)
+	if err := m.PublishPanopticonEvent(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "offline", func() bool {
+		return index(got(), func(s seen) bool { return s.topic == "server-status/web-vm/availability" && s.body == "offline" }) >= 0
+	})
+	msgs := got()
+	ev := index(msgs, func(s seen) bool { return s.topic == "server-status/web-vm/panopticon/event" })
+	off := index(msgs, func(s seen) bool { return s.topic == "server-status/web-vm/availability" && s.body == "offline" })
+	if ev < 0 || ev > off {
+		t.Fatalf("shutdown event at %d, offline at %d: %+v", ev, off, msgs)
+	}
+	if msgs[ev].retained || !strings.Contains(msgs[ev].body, `"event":"shutdown"`) {
+		t.Fatalf("event %+v", msgs[ev])
+	}
+
+	// A late subscriber still finds the manifest: it is retained.
+	late, stopLate := watch(t, port, "late")
+	defer stopLate()
+	waitFor(t, "retained manifest", func() bool {
+		i := index(late(), func(s seen) bool { return s.topic == "server-status/web-vm/panopticon/manifest" })
+		return i >= 0 && late()[i].retained && strings.Contains(late()[i].body, `"kind":"vm"`)
+	})
+}
+
+// Without the integration nothing Panopticon-specific is published.
+func TestPanopticonOffPublishesNothing(t *testing.T) {
+	port := broker(t)
+	got, stop := watch(t, port, "watcher")
+	defer stop()
+	sc := config.SinkConfig{Host: "127.0.0.1", Port: port, BaseTopic: "server-status", DiscoveryPrefix: "homeassistant"}
+	m := NewMQTT(sc, model.Device{Node: "plain", Identifier: "server-status-plain"}, command.New())
+	if err := m.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "online", func() bool {
+		return index(got(), func(s seen) bool { return s.topic == "server-status/plain/availability" }) >= 0
+	})
+	_ = m.Close()
+	waitFor(t, "offline", func() bool {
+		return index(got(), func(s seen) bool { return s.body == "offline" }) >= 0
+	})
+	if i := index(got(), func(s seen) bool { return strings.Contains(s.topic, "/panopticon/") }); i >= 0 {
+		t.Fatalf("published %+v with the integration off", got()[i])
+	}
+}
+
+// The maintenance CLI publishes retained on its own connection and leaves
+// the running agent's availability alone: no last will, its own client id.
+func TestPublishOnceLeavesAgentAlone(t *testing.T) {
+	port := broker(t)
+	sc := config.SinkConfig{Host: "127.0.0.1", Port: port, BaseTopic: "server-status", DiscoveryPrefix: "homeassistant"}
+	agent := NewMQTT(sc, model.Device{Node: "web-vm", Identifier: "server-status-web-vm"}, command.New())
+	if err := agent.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	got, stop := watch(t, port, "watcher")
+	defer stop()
+
+	body := []byte(`{"v":1,"on":true,"at":"2026-12-07T10:00:00Z","until":"2026-12-07T11:00:00Z"}`)
+	if err := PublishOnce(sc, "server-status-web-vm-cli", panopticon.MaintenanceTopic("server-status", "web-vm"), body, true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "maintenance", func() bool {
+		return index(got(), func(s seen) bool { return s.topic == "server-status/web-vm/panopticon/maintenance" }) >= 0
+	})
+	time.Sleep(200 * time.Millisecond)
+	if i := index(got(), func(s seen) bool { return s.body == "offline" }); i >= 0 {
+		t.Fatalf("CLI publish marked the agent offline: %+v", got())
+	}
+	if !agent.client.IsConnected() {
+		t.Fatal("CLI publish displaced the agent's connection")
+	}
+}

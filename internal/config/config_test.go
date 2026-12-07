@@ -127,3 +127,35 @@ func TestLoadWebhookAndControl(t *testing.T) {
 		t.Fatalf("control http: %+v", cfg.Control.HTTP)
 	}
 }
+
+func TestPanopticonOffByDefault(t *testing.T) {
+	t.Setenv("TEST_MQTT_PASSWORD", "x")
+	cfg, err := Load("testdata/minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Panopticon.Enabled {
+		t.Fatal("panopticon must be off unless the config enables it")
+	}
+	if cfg.Panopticon.Kind != "host" {
+		t.Fatalf("default kind %q", cfg.Panopticon.Kind)
+	}
+}
+
+func TestPanopticonSection(t *testing.T) {
+	cfg, err := Load("testdata/panopticon.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg.Panopticon
+	if !p.Enabled || p.Kind != "vm" || p.Address != "192.0.2.10" || p.Doc != "docs/hosts/web-vm.md" ||
+		len(p.Tags) != 2 || p.Tags[1] != "edge" {
+		t.Fatalf("panopticon %+v", p)
+	}
+}
+
+func TestPanopticonRejectsUnknownKind(t *testing.T) {
+	if _, err := Load("testdata/panopticon-badkind.yaml"); err == nil {
+		t.Fatal("kind site accepted")
+	}
+}

@@ -1,0 +1,11 @@
+node: web-vm
+parent: hypervisor
+sinks:
+  - type: mqtt
+    host: broker.example
+panopticon:
+  enabled: true
+  kind: vm
+  address: 192.0.2.10
+  tags: [web, edge]
+  doc: docs/hosts/web-vm.md

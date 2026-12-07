@@ -1,0 +1,6 @@
+sinks:
+  - type: mqtt
+    host: broker.example
+panopticon:
+  enabled: true
+  kind: site
