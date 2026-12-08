@@ -19,7 +19,7 @@ The config is a single YAML file passed with `-c`. Any `${VAR}` is expanded from
 | `control` | object | (none) | The inbound control surface (see below) |
 | `update` | object | defaults below | Self-update source (see below) |
 | `rsnapshot` | object | defaults below | Rsnapshot backup monitoring (see below) |
-| `panopticon` | object | off | Opt-in agent contract for the Panopticon monitoring core: `enabled`, `kind`, `address`, `tags`, `doc`. See [Panopticon integration](../../integrations/panopticon/) |
+| `panopticon` | object | off | Opt-in agent contract for the Panopticon monitoring core: `enabled`, `kind`, `address`, `tags`, `doc`, `container_labels`. See [Panopticon integration](../../integrations/panopticon/) |
 
 ## Sinks
 

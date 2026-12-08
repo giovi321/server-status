@@ -137,6 +137,9 @@ func TestPanopticonOffByDefault(t *testing.T) {
 	if cfg.Panopticon.Enabled {
 		t.Fatal("panopticon must be off unless the config enables it")
 	}
+	if len(cfg.Panopticon.ContainerLabels) != 0 {
+		t.Fatalf("default container_labels %v", cfg.Panopticon.ContainerLabels)
+	}
 	if cfg.Panopticon.Kind != "host" {
 		t.Fatalf("default kind %q", cfg.Panopticon.Kind)
 	}
@@ -149,7 +152,8 @@ func TestPanopticonSection(t *testing.T) {
 	}
 	p := cfg.Panopticon
 	if !p.Enabled || p.Kind != "vm" || p.Address != "192.0.2.10" || p.Doc != "docs/hosts/web-vm.md" ||
-		len(p.Tags) != 2 || p.Tags[1] != "edge" {
+		len(p.Tags) != 2 || p.Tags[1] != "edge" ||
+		len(p.ContainerLabels) != 2 || p.ContainerLabels[1] != "traefik.*" {
 		t.Fatalf("panopticon %+v", p)
 	}
 }

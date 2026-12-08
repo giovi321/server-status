@@ -100,6 +100,7 @@ Published only when the `panopticon` section of the config is enabled:
 <base>/<node>/panopticon/manifest      retained JSON, on every (re)connect
 <base>/<node>/panopticon/event         JSON lifecycle event (start, shutdown), not retained
 <base>/<node>/panopticon/maintenance   retained JSON, set by the maintenance command
+<base>/<node>/panopticon/containers    retained JSON, container inventory; needs Docker too
 ```
 
 Payloads and their versioning are on the [Panopticon integration](../../integrations/panopticon/) page.

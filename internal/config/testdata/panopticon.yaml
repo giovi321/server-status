@@ -9,3 +9,4 @@ panopticon:
   address: 192.0.2.10
   tags: [web, edge]
   doc: docs/hosts/web-vm.md
+  container_labels: ["org.example.team", "traefik.*"]

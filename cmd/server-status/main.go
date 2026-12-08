@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/giovi321/server-status/internal/collector"
 	"github.com/giovi321/server-status/internal/command"
 	"github.com/giovi321/server-status/internal/config"
 	"github.com/giovi321/server-status/internal/control"
@@ -123,6 +124,24 @@ func main() {
 	}
 	panoOn := cfg.Panopticon.Enabled
 
+	// The container inventory topic needs the integration and Docker.
+	var dockerCol *collector.Docker
+	for _, c := range cols {
+		if d, ok := c.(*collector.Docker); ok {
+			dockerCol = d
+		}
+	}
+	var panoContainers *panopticon.ContainerPublisher
+	if panoOn && dockerCol != nil && collector.DockerBinary() != "" {
+		pano.Features = append(pano.Features, "containers")
+		panoContainers = &panopticon.ContainerPublisher{
+			Docker:  panopticon.ExecDocker{Bin: collector.DockerBinary()},
+			Labels:  cfg.Panopticon.ContainerLabels,
+			Updates: dockerCol.Updates,
+			Now:     time.Now,
+		}
+	}
+
 	var sinks []sink.Sink
 	for _, sc := range cfg.Sinks {
 		switch sc.Type {
@@ -231,6 +250,22 @@ func main() {
 			ctrl.Update(snap)
 		}
 		watchdog.Ping()
+		if panoContainers != nil {
+			panoContainers.Publish = func(body []byte) error {
+				var first error
+				for _, mq := range mqttSinks {
+					if err := mq.PublishPanopticonContainers(body); err != nil && first == nil {
+						first = err
+					}
+				}
+				return first
+			}
+			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			if _, err := panoContainers.Cycle(cctx); err != nil {
+				log.Printf("panopticon containers: %v", err)
+			}
+			cancel()
+		}
 	}
 
 	// panoEvent sends one lifecycle event to every connected MQTT sink.

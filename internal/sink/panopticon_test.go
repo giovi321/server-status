@@ -194,3 +194,34 @@ func TestPublishOnceLeavesAgentAlone(t *testing.T) {
 		t.Fatal("CLI publish displaced the agent's connection")
 	}
 }
+
+// The containers topic is retained, and --purge clears it with the manifest.
+func TestPanopticonContainersRetained(t *testing.T) {
+	port := broker(t)
+	sc := config.SinkConfig{Host: "127.0.0.1", Port: port, BaseTopic: "server-status", DiscoveryPrefix: "homeassistant"}
+	m := NewMQTT(sc, model.Device{Node: "web-vm", Identifier: "server-status-web-vm"}, command.New())
+	if err := m.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err := m.PublishPanopticonContainers([]byte(`{"v":1,"complete":true,"containers":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	late, stop := watch(t, port, "late")
+	defer stop()
+	waitFor(t, "retained containers", func() bool {
+		i := index(late(), func(s seen) bool { return s.topic == "server-status/web-vm/panopticon/containers" })
+		return i >= 0 && late()[i].retained
+	})
+
+	m.SetPanopticonPurge()
+	if err := m.Purge(model.Snapshot{Device: model.Device{Node: "web-vm", Identifier: "server-status-web-vm"}}); err != nil {
+		t.Fatal(err)
+	}
+	after, stopAfter := watch(t, port, "after")
+	defer stopAfter()
+	time.Sleep(300 * time.Millisecond)
+	if i := index(after(), func(s seen) bool { return s.topic == "server-status/web-vm/panopticon/containers" && s.body != "" }); i >= 0 {
+		t.Fatalf("containers topic survived the purge: %+v", after()[i])
+	}
+}

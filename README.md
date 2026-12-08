@@ -58,7 +58,7 @@ On top of that:
 - **MQTT and webhook parity.** The same snapshot is POSTed to a webhook, so you can drive n8n instead of Home Assistant.
 - **Self-update.** A Home Assistant button (or a control command) pulls the latest release, verifies its checksum, and swaps the binary atomically.
 - **Control surface.** Refresh, restart, and update over HTTP or MQTT, plus a read-only HTTP snapshot endpoint.
-- **Panopticon agent.** An opt-in `panopticon` config section makes the agent report to the [Panopticon](https://giovi321.github.io/server-status-go/integrations/panopticon/) monitoring core: a retained manifest, start and shutdown events, and a `maintenance on|off` command. Off by default; Home Assistant users see no change.
+- **Panopticon agent.** An opt-in `panopticon` config section makes the agent report to the [Panopticon](https://giovi321.github.io/server-status-go/integrations/panopticon/) monitoring core: a retained manifest, start and shutdown events, a retained container inventory, and a `maintenance on|off` command. Off by default; Home Assistant users see no change.
 - **Reliability.** Per-collector timeouts and panic isolation, a systemd sd_notify watchdog, and a `--purge` uninstall that removes the host from Home Assistant cleanly.
 
 ## How it works

@@ -47,6 +47,9 @@ func MaintenanceTopic(base, node string) string {
 	return base + "/" + node + "/panopticon/maintenance"
 }
 
+// ContainersTopic is the retained container inventory of a node.
+func ContainersTopic(base, node string) string { return base + "/" + node + "/panopticon/containers" }
+
 // Info is what the agent knows about itself, from its config and the host.
 type Info struct {
 	Node     string
@@ -61,6 +64,8 @@ type Info struct {
 	Boot     time.Time // zero when unknown
 	Started  time.Time
 	Commands []string
+	// Features lists optional agent features, such as "containers".
+	Features []string
 }
 
 // Manifest is the retained description of the agent and its host.
@@ -79,6 +84,7 @@ type Manifest struct {
 	Boot     string   `json:"boot,omitempty"`
 	Started  string   `json:"started"`
 	Commands []string `json:"commands,omitempty"`
+	Features []string `json:"features,omitempty"`
 	At       string   `json:"at"`
 }
 
@@ -117,7 +123,7 @@ func (i Info) Manifest(now time.Time) ([]byte, error) {
 		V: V, Agent: AgentName, Version: i.Version, Node: i.Node, Hostname: i.Hostname,
 		Kind: i.Kind, Parent: i.Parent, Address: i.Address, Tags: i.Tags, Doc: i.Doc,
 		Interval: int(i.Interval / time.Second), Boot: stamp(i.Boot), Started: stamp(i.Started),
-		Commands: i.Commands, At: stamp(now),
+		Commands: i.Commands, Features: i.Features, At: stamp(now),
 	})
 }
 
