@@ -53,6 +53,11 @@ type PanopticonConfig struct {
 	Tags []string `yaml:"tags"`
 	// Doc is the path of the documentation note for this host.
 	Doc string `yaml:"doc"`
+	// ContainerLabels extends the container label allowlist of the
+	// panopticon/containers topic. Entries are exact label names, or a prefix
+	// ending in "*". Labels starting with "panopticon." are always allowed.
+	// Default: none.
+	ContainerLabels []string `yaml:"container_labels"`
 }
 
 // RsnapshotEntry selects one rsnapshot config file to monitor. Name overrides

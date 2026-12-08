@@ -20,6 +20,9 @@ func dockerPath() string {
 	return ""
 }
 
+// DockerBinary returns the path of the docker CLI, or "" when it is absent.
+func DockerBinary() string { return dockerPath() }
+
 func skopeoPath() string {
 	for _, p := range []string{"/usr/bin/skopeo", "/bin/skopeo"} {
 		if _, err := os.Stat(p); err == nil {
@@ -107,6 +110,21 @@ type Docker struct {
 	mu           sync.Mutex
 	updates      map[string]bool
 	updatesAt    time.Time
+}
+
+// Updates returns a copy of the last image-update scan, keyed by image, or nil
+// before the first scan has finished.
+func (d *Docker) Updates() map[string]bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.updates == nil {
+		return nil
+	}
+	out := make(map[string]bool, len(d.updates))
+	for k, v := range d.updates {
+		out[k] = v
+	}
+	return out
 }
 
 func NewDocker() *Docker { return &Docker{scanInterval: 21600 * time.Second} }
