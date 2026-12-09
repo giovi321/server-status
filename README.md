@@ -47,7 +47,7 @@ Collectors, all auto-detected:
 - Temperatures from `/sys/class/hwmon` (no lm-sensors dependency)
 - APT upgradable and security-update counts, and reboot-required
 - systemd failed-unit count and list
-- SMART per disk: health, temperature, wear, and identity (ATA and NVMe)
+- SMART per disk: health, temperature, wear, latest self-test result, and identity (ATA and NVMe)
 - mdadm arrays, ZFS pools, and NVIDIA GPUs
 - Docker inventory plus a non-destructive registry-digest update scan
 - Agent last-seen heartbeat and version

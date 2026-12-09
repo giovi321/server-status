@@ -27,6 +27,9 @@ type SmartInfo struct {
 	MediaErrors          *int64
 	UnsafeShutdowns      *int64
 	DataWrittenBytes     *int64
+
+	// SelfTest is nil when the drive reports no self-test log at all.
+	SelfTest *SelfTestInfo `json:"self_test,omitempty"`
 }
 
 type smartRaw struct {
@@ -71,6 +74,28 @@ type smartRaw struct {
 		PowerCycles      *int64 `json:"power_cycles"`
 		DataUnitsWritten *int64 `json:"data_units_written"`
 	} `json:"nvme_smart_health_information_log"`
+	ATAData *struct {
+		SelfTest *struct {
+			Status *smartCodeString `json:"status"`
+		} `json:"self_test"`
+	} `json:"ata_smart_data"`
+	ATASelfTestLog *struct {
+		Standard *struct {
+			Table []struct {
+				Type          smartCodeString `json:"type"`
+				Status        smartCodeString `json:"status"`
+				LifetimeHours *int64          `json:"lifetime_hours"`
+			} `json:"table"`
+		} `json:"standard"`
+	} `json:"ata_smart_self_test_log"`
+	NVMeSelfTestLog *struct {
+		Current *smartCodeString `json:"current_self_test_operation"`
+		Table   []struct {
+			Code         smartCodeString `json:"self_test_code"`
+			Result       smartCodeString `json:"self_test_result"`
+			PowerOnHours *int64          `json:"power_on_hours"`
+		} `json:"table"`
+	} `json:"nvme_self_test_log"`
 }
 
 func i64(v int64) *int64 { return &v }
@@ -130,6 +155,7 @@ func parseSmartctl(data []byte) (SmartInfo, error) {
 			si.DataWrittenBytes = i64(*r.NVMe.DataUnitsWritten * 512 * 1000)
 		}
 	}
+	si.SelfTest = parseSelfTest(&r)
 	if r.WWN != nil {
 		si.WWN = formatWWN(r.WWN.NAA, r.WWN.OUI, r.WWN.ID)
 	}
