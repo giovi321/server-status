@@ -1,0 +1,17 @@
+{
+  "model_name": "TEST NVME 1TB",
+  "serial_number": "TEST0000007",
+  "firmware_version": "FW000007",
+  "user_capacity": {"bytes": 1000204886016},
+  "rotation_rate": 0,
+  "smart_status": {"passed": true},
+  "temperature": {"current": 41},
+  "nvme_smart_health_information_log": {"percentage_used": 4, "available_spare": 100, "media_errors": 0, "unsafe_shutdowns": 12, "power_on_hours": 5123, "power_cycles": 88, "data_units_written": 41231234},
+  "nvme_self_test_log": {
+    "current_self_test_operation": {"value": 0, "string": "No self-test in progress"},
+    "table": [
+      {"self_test_code": {"value": 1, "string": "Short"}, "self_test_result": {"value": 0, "string": "Completed without error"}, "power_on_hours": 5100},
+      {"self_test_code": {"value": 2, "string": "Extended"}, "self_test_result": {"value": 7, "string": "Completed: failed segments"}, "power_on_hours": 3000}
+    ]
+  }
+}

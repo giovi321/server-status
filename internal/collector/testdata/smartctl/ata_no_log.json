@@ -1,0 +1,9 @@
+{
+  "model_name": "TEST USB DISK",
+  "serial_number": "TEST0000006",
+  "firmware_version": "FW000006",
+  "user_capacity": {"bytes": 250059350016},
+  "rotation_rate": 5400,
+  "smart_status": {"passed": true},
+  "power_on_time": {"hours": 77}
+}

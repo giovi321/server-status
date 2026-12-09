@@ -94,12 +94,29 @@ Each physical disk is a sub-device. A metric appears only when the value is pres
 | `disk_media_errors` | Media errors | | sensor | primary | NVMe |
 | `disk_unsafe_shutdowns` | Unsafe shutdowns | | sensor | primary | NVMe |
 | `disk_data_written` | Data written | B | sensor | primary | NVMe |
+| `disk_self_test_status` | Self-test status | | text | primary | `passed`, `failed`, `aborted`, `in progress` or `none`; see below |
+| `disk_self_test_type` | Self-test type | | text | diagnostic | `short`, `extended`, `conveyance`, `offline`, `vendor` or `none` |
+| `disk_self_test_power_on_hours` | Self-test power on hours | h | sensor | diagnostic | drive power-on hours when the latest test finished |
+| `disk_self_test_age_hours` | Self-test age | h | sensor | primary | `disk_power_on_hours` minus the test's power-on hours, never below 0 |
 | `disk_model` | Model | | text | diagnostic | |
 | `disk_serial` | Serial | | text | diagnostic | |
 | `disk_firmware` | Firmware | | text | diagnostic | |
 | `disk_capacity` | Capacity | B | sensor | diagnostic | |
 | `disk_rotation` | Rotation | | text | diagnostic | `SSD` or `<N> rpm` |
 | `disk_smart_raw` | SMART raw | | text | diagnostic | only with `smart_attributes: full`; the parsed output is in the `smart` attribute, the state is a clipped preview |
+
+### Self-test result
+
+The self-test entities report the newest entry of the drive's self-test log (ATA `ata_smart_self_test_log`, NVMe `nvme_self_test_log`). The agent only reads the log. It never starts a test.
+
+- `passed`: the newest test completed without error
+- `failed`: the newest test ended with a read, electrical, servo, handling or unknown failure, or (NVMe) with failed segments
+- `aborted`: the newest test was aborted or interrupted by the host, a reset or a command
+- `in progress`: a test is running now. Type is published for NVMe only, and the hours and age entities are absent until it finishes
+- `none`: the drive supports the log and it is empty. Type is `none` too
+- A drive that reports no self-test log (some USB bridges, virtual disks) publishes none of these entities
+
+Selective tests report as `offline`, and unrecognised vendor test codes as `vendor`. The age entity needs both the test's power-on hours and the current power-on hours. Values are cached with the rest of the SMART data, so they refresh at most every 30 minutes.
 
 ## mdadm (per array sub-device)
 

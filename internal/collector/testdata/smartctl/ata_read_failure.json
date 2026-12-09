@@ -1,0 +1,14 @@
+{
+  "model_name": "TEST HDD 2TB",
+  "serial_number": "TEST0000002",
+  "firmware_version": "FW000002",
+  "user_capacity": {"bytes": 2000398934016},
+  "rotation_rate": 7200,
+  "smart_status": {"passed": false},
+  "power_on_time": {"hours": 40100},
+  "ata_smart_data": {"self_test": {"status": {"value": 112, "string": "completed: read failure", "passed": false}}},
+  "ata_smart_self_test_log": {"standard": {"revision": 1, "table": [
+    {"type": {"value": 1, "string": "Short offline"}, "status": {"value": 112, "string": "Completed: read failure", "passed": false}, "lifetime_hours": 40050},
+    {"type": {"value": 2, "string": "Extended offline"}, "status": {"value": 0, "string": "Completed without error", "passed": true}, "lifetime_hours": 30000}
+  ], "count": 2, "error_count_total": 1, "error_count_outdated": 0}}
+}

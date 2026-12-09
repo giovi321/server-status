@@ -1,0 +1,15 @@
+{
+  "model_name": "TEST HDD 4TB",
+  "serial_number": "TEST0000001",
+  "firmware_version": "FW000001",
+  "user_capacity": {"bytes": 4000787030016},
+  "rotation_rate": 5400,
+  "smart_status": {"passed": true},
+  "temperature": {"current": 33},
+  "power_on_time": {"hours": 21987},
+  "ata_smart_data": {"self_test": {"status": {"value": 0, "string": "completed without error", "passed": true}}},
+  "ata_smart_self_test_log": {"standard": {"revision": 1, "table": [
+    {"type": {"value": 2, "string": "Extended offline"}, "status": {"value": 0, "string": "Completed without error", "passed": true}, "lifetime_hours": 21900},
+    {"type": {"value": 1, "string": "Short offline"}, "status": {"value": 0, "string": "Completed without error", "passed": true}, "lifetime_hours": 21200}
+  ], "count": 2, "error_count_total": 0, "error_count_outdated": 0}}
+}

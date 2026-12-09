@@ -136,6 +136,7 @@ func smartMetrics(cfg config.Config, disk string, si SmartInfo) []model.Metric {
 	if si.DataWrittenBytes != nil {
 		out = append(out, sensor("disk_data_written", "Data written", *si.DataWrittenBytes, "B", "data_size", "total_increasing"))
 	}
+	out = append(out, selfTestMetrics(comp, name, si)...)
 	if si.Model != "" {
 		out = append(out, diag("disk_model", "Model", si.Model))
 	}
@@ -161,6 +162,39 @@ func smartMetrics(cfg config.Config, disk string, si SmartInfo) []model.Metric {
 			m := diag("disk_smart_raw", "SMART raw", string(raw))
 			m.Attributes = map[string]any{"smart": si}
 			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// selfTestMetrics publishes the latest self-test result. A drive without a
+// self-test log (SelfTest nil) publishes nothing. An empty log publishes the
+// status and type "none" only. Hours and age appear only when a finished test
+// reports its power-on hours; age also needs the current power-on hours.
+func selfTestMetrics(comp, name string, si SmartInfo) []model.Metric {
+	st := si.SelfTest
+	if st == nil {
+		return nil
+	}
+	text := func(key, leaf, val, cat string) model.Metric {
+		return model.Metric{Key: key, Component: comp, ComponentName: name, Name: leaf, Value: val, Kind: model.KindText, Category: cat}
+	}
+	out := []model.Metric{text("disk_self_test_status", "Self-test status", st.Status, "primary")}
+	typ := st.Type
+	if typ == "" && st.Status == SelfTestNone {
+		typ = "none"
+	}
+	if typ != "" {
+		out = append(out, text("disk_self_test_type", "Self-test type", typ, "diagnostic"))
+	}
+	if st.Hours != nil {
+		out = append(out, model.Metric{Key: "disk_self_test_power_on_hours", Component: comp, ComponentName: name, Name: "Self-test power on hours", Value: *st.Hours, Unit: "h", Kind: model.KindSensor, Category: "diagnostic"})
+		if si.PowerOnHours != nil {
+			age := *si.PowerOnHours - *st.Hours
+			if age < 0 {
+				age = 0
+			}
+			out = append(out, model.Metric{Key: "disk_self_test_age_hours", Component: comp, ComponentName: name, Name: "Self-test age", Value: age, Unit: "h", StateClass: "measurement", Kind: model.KindSensor, Category: "primary"})
 		}
 	}
 	return out
