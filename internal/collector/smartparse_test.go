@@ -148,7 +148,7 @@ func TestSmartMetricsCuratedNVMe(t *testing.T) {
 
 func TestPhysicalDisksFilters(t *testing.T) {
 	root := t.TempDir()
-	for _, n := range []string{"sda", "nvme0n1", "vdb", "loop0", "ram0", "dm-0", "md0", "sr0", "zram0"} {
+	for _, n := range []string{"sda", "nvme0n1", "vdb", "loop0", "ram0", "dm-0", "md0", "sr0", "zram0", "nbd0", "nbd15"} {
 		if err := os.Mkdir(filepath.Join(root, n), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -162,9 +162,26 @@ func TestPhysicalDisksFilters(t *testing.T) {
 			t.Errorf("expected physical disk %q", want)
 		}
 	}
-	for _, no := range []string{"loop0", "ram0", "dm-0", "md0", "sr0", "zram0"} {
+	for _, no := range []string{"loop0", "ram0", "dm-0", "md0", "sr0", "zram0", "nbd0", "nbd15"} {
 		if got[no] {
 			t.Errorf("%q should be excluded", no)
+		}
+	}
+}
+
+func TestHasSmartData(t *testing.T) {
+	if hasSmartData(SmartInfo{}) {
+		t.Fatal("empty SmartInfo must carry no SMART data")
+	}
+	if hasSmartData(SmartInfo{CapacityBytes: 1 << 30, RotationRate: 0}) {
+		t.Fatal("capacity alone is not SMART evidence")
+	}
+	temp := 40
+	for name, si := range map[string]SmartInfo{
+		"health": {HasHealth: true}, "model": {Model: "X"}, "temp": {Temperature: &temp},
+	} {
+		if !hasSmartData(si) {
+			t.Errorf("%s should count as SMART data", name)
 		}
 	}
 }

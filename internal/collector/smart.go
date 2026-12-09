@@ -67,6 +67,9 @@ func (s *Smart) Collect(ctx context.Context) ([]model.Metric, error) {
 		if perr != nil {
 			continue
 		}
+		if !hasSmartData(si) {
+			continue // no SMART capability: not a physical disk
+		}
 		out = append(out, smartMetrics(s.cfg, disk, si)...)
 	}
 	s.mu.Lock()

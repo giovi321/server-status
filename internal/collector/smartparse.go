@@ -202,12 +202,32 @@ func physicalDisks(sysBlockRoot string) []string {
 	var out []string
 	for _, e := range entries {
 		n := e.Name()
-		if strings.HasPrefix(n, "loop") || strings.HasPrefix(n, "ram") ||
-			strings.HasPrefix(n, "dm-") || strings.HasPrefix(n, "md") ||
-			strings.HasPrefix(n, "sr") || strings.HasPrefix(n, "zram") {
+		if isVirtualBlockDevice(n) {
 			continue
 		}
 		out = append(out, n)
 	}
 	return out
+}
+
+// isVirtualBlockDevice reports whether a /sys/block name is a virtual or
+// optical device that is never a physical disk.
+func isVirtualBlockDevice(n string) bool {
+	for _, p := range []string{"loop", "ram", "dm-", "md", "sr", "zram", "nbd"} {
+		if strings.HasPrefix(n, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasSmartData reports whether smartctl returned any SMART evidence for a
+// device. A device without any (an unreachable or virtual device) is not
+// published as a disk.
+func hasSmartData(si SmartInfo) bool {
+	return si.HasHealth || si.Model != "" || si.Serial != "" || si.Temperature != nil ||
+		si.PowerOnHours != nil || si.PowerCycles != nil || si.Reallocated != nil ||
+		si.Pending != nil || si.OfflineUncorrectable != nil || si.CRCErrors != nil ||
+		si.PercentageUsed != nil || si.AvailableSpare != nil || si.MediaErrors != nil ||
+		si.UnsafeShutdowns != nil || si.DataWrittenBytes != nil
 }
