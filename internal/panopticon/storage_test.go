@@ -687,3 +687,32 @@ func TestStorageCutDeviceCleansReferences(t *testing.T) {
 		t.Fatalf("omitted = %d, want 3", out.Omitted)
 	}
 }
+
+func TestStorageSkipsPseudoMounts(t *testing.T) {
+	src := &fakeSources{
+		lsblk: fixture(t, "lsblk", "stacked.json"),
+		mountinfo: []byte("20 1 0:33 / /data rw - btrfs /dev/sda2 rw\n" +
+			"30 1 0:50 / /etc/pve rw - fuse /dev/fuse rw\n" +
+			"31 1 0:51 / /proc/fs/nfsd rw - nfsd nfsd rw\n" +
+			"32 1 0:52 / /var/lib/lxcfs rw - fuse.lxcfs lxcfs rw\n" +
+			"33 1 0:53 / /mnt/nas rw - nfs4 nas:/data rw\n" +
+			"34 1 0:54 / /mnt/ssh rw - fuse host1:/export rw\n"),
+	}
+	p := CollectStorage(context.Background(), src, nil, storageNow)
+	for _, path := range []string{"/etc/pve", "/proc/fs/nfsd", "/var/lib/lxcfs"} {
+		if m := findMount(p, path); m != nil {
+			t.Errorf("%s should not be in mounts: %+v", path, m)
+		}
+	}
+	for _, path := range []string{"/data", "/mnt/nas", "/mnt/ssh"} {
+		if findMount(p, path) == nil {
+			t.Errorf("%s should be in mounts", path)
+		}
+	}
+	if m := findMount(p, "/mnt/ssh"); m == nil || m.Source != "host1:/export" || m.Device != "" {
+		t.Errorf("/mnt/ssh = %+v", m)
+	}
+	if m := findMount(p, "/mnt/nas"); m != nil && m.Source != "nas:/data" {
+		t.Errorf("/mnt/nas source = %q", m.Source)
+	}
+}

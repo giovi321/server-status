@@ -24,7 +24,7 @@ var pseudoFS = map[string]bool{
 	"proc": true, "sysfs": true, "devtmpfs": true, "tmpfs": true, "devpts": true,
 	"cgroup": true, "cgroup2": true, "pstore": true, "bpf": true, "tracefs": true,
 	"debugfs": true, "mqueue": true, "hugetlbfs": true, "securityfs": true,
-	"fusectl": true, "configfs": true, "squashfs": true, "overlay": true,
+	"fusectl": true, "nfsd": true, "fuse.lxcfs": true, "configfs": true, "squashfs": true, "overlay": true,
 	"autofs": true, "binfmt_misc": true, "rpc_pipefs": true, "nsfs": true, "ramfs": true,
 }
 
@@ -59,6 +59,30 @@ func IsPseudoFS(fstype string) bool {
 	return pseudoFS[fstype]
 }
 
+// isNetworkSource reports whether a mount source looks like a network share:
+// host:path (including bracketed IPv6) or //host/share (also with backslashes).
+func isNetworkSource(source string) bool {
+	if strings.HasPrefix(source, "//") || strings.HasPrefix(source, `\\`) {
+		return true
+	}
+	if strings.HasPrefix(source, "[") {
+		return strings.Contains(source, "]:")
+	}
+	i := strings.Index(source, ":")
+	return i > 0 && !strings.HasPrefix(source, "/")
+}
+
+// isPseudoMount reports whether a mount is not real storage. Beyond the pseudo
+// filesystem types, a plain "fuse" mount (for example pmxcfs on /dev/fuse) is
+// pseudo unless its source is a network source. Any `/`-rooted source of a plain
+// "fuse" mount, including a block device, is treated as pseudo.
+func isPseudoMount(fstype, source string) bool {
+	if IsPseudoFS(fstype) {
+		return true
+	}
+	return fstype == "fuse" && !isNetworkSource(source)
+}
+
 // ParseMountinfoAll parses /proc/self/mountinfo and returns only real mounts (pseudo
 // filesystems are skipped). When a target is mounted more than once (bind/stacked
 // mounts), the last (visible) one wins.
@@ -79,7 +103,7 @@ func ParseMountinfoAll(data string) []MountEntry {
 		opts := left[5]
 		fstype := right[0]
 		source := unescapeMountField(right[1])
-		if IsPseudoFS(fstype) {
+		if isPseudoMount(fstype, source) {
 			continue
 		}
 		ro := false

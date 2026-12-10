@@ -154,3 +154,62 @@ func TestParseMountinfoUnchanged(t *testing.T) {
 		}
 	}
 }
+
+const pseudoMountFixture = `30 1 0:50 / /etc/pve rw,relatime - fuse /dev/fuse rw,user_id=0
+31 1 0:51 / /proc/fs/nfsd rw,relatime - nfsd nfsd rw
+32 1 0:52 / /var/lib/lxcfs rw,nosuid - fuse.lxcfs lxcfs rw
+33 1 0:53 / /mnt/sshfs rw - fuse host1:/export rw
+34 1 0:54 / /mnt/smbfuse rw - fuse //nas/share rw
+35 1 0:55 / /mnt/nfs rw - nfs host1:/export rw
+36 1 0:56 / /mnt/nfs4 rw - nfs4 nas:/data rw
+37 1 0:57 / /mnt/v6 rw - fuse [fd00::1]:/export rw
+`
+
+func TestParseMountinfoSkipsPseudoMounts(t *testing.T) {
+	got := map[string]bool{}
+	for _, e := range ParseMountinfoAll(pseudoMountFixture) {
+		got[e.Target] = true
+	}
+	for _, skipped := range []string{"/etc/pve", "/proc/fs/nfsd", "/var/lib/lxcfs"} {
+		if got[skipped] {
+			t.Errorf("%s should be skipped", skipped)
+		}
+	}
+	for _, kept := range []string{"/mnt/sshfs", "/mnt/smbfuse", "/mnt/nfs", "/mnt/nfs4", "/mnt/v6"} {
+		if !got[kept] {
+			t.Errorf("%s should be kept", kept)
+		}
+	}
+}
+
+func TestIsPseudoMount(t *testing.T) {
+	cases := []struct {
+		fstype, source string
+		want           bool
+	}{
+		{"fuse", "/dev/fuse", true},
+		{"fuse", "host1:/export", false},
+		{"fuse", "[fd00::1]:/export", false},
+		{"fuse", `\\nas\share`, false},
+		{"fuse", "//nas/share", false},
+		{"fuse", ":/export", true},
+		{"fuse", "user@host1:/export", false},
+		{"fuse", "host1:", false},
+		{"fuse", "/a:b", true},
+		{"fuse", "fusefs", true},
+		{"nfsd", "nfsd", true},
+		{"fuse.lxcfs", "lxcfs", true},
+		{"nfs", "host1:/export", false},
+		{"nfs4", "nas:/data", false},
+		{"ext4", "/dev/sda1", false},
+		{"tmpfs", "tmpfs", true},
+	}
+	for _, c := range cases {
+		if got := isPseudoMount(c.fstype, c.source); got != c.want {
+			t.Errorf("isPseudoMount(%q, %q) = %v, want %v", c.fstype, c.source, got, c.want)
+		}
+	}
+	if IsPseudoFS("nfs") || IsPseudoFS("nfs4") || !IsPseudoFS("nfsd") {
+		t.Error("nfsd must be pseudo, nfs and nfs4 must not")
+	}
+}
