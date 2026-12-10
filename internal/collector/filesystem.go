@@ -47,10 +47,23 @@ func unescapeMountField(s string) string {
 	return b.String()
 }
 
-// parseMountinfo parses /proc/self/mountinfo and returns only real (block-backed) mounts.
-// When a target is mounted more than once (bind/stacked mounts), the last (visible) one wins.
-func parseMountinfo(data string) []Mount {
-	var out []Mount
+// MountEntry is a Mount plus the device number and root read from mountinfo.
+type MountEntry struct {
+	Mount
+	MajMin string // field 3, for example "8:1"
+	Root   string // field 4, "/" for a whole filesystem
+}
+
+// IsPseudoFS reports whether a filesystem type never represents real storage.
+func IsPseudoFS(fstype string) bool {
+	return pseudoFS[fstype]
+}
+
+// ParseMountinfoAll parses /proc/self/mountinfo and returns only real mounts (pseudo
+// filesystems are skipped). When a target is mounted more than once (bind/stacked
+// mounts), the last (visible) one wins.
+func ParseMountinfoAll(data string) []MountEntry {
+	var out []MountEntry
 	idx := map[string]int{}
 	for _, line := range strings.Split(data, "\n") {
 		sep := strings.Index(line, " - ")
@@ -66,7 +79,7 @@ func parseMountinfo(data string) []Mount {
 		opts := left[5]
 		fstype := right[0]
 		source := unescapeMountField(right[1])
-		if pseudoFS[fstype] {
+		if IsPseudoFS(fstype) {
 			continue
 		}
 		ro := false
@@ -75,13 +88,26 @@ func parseMountinfo(data string) []Mount {
 				ro = true
 			}
 		}
-		m := Mount{Source: source, Target: target, FSType: fstype, ReadOnly: ro}
+		m := MountEntry{
+			Mount:  Mount{Source: source, Target: target, FSType: fstype, ReadOnly: ro},
+			MajMin: left[2],
+			Root:   unescapeMountField(left[3]),
+		}
 		if p, ok := idx[target]; ok {
 			out[p] = m
 		} else {
 			idx[target] = len(out)
 			out = append(out, m)
 		}
+	}
+	return out
+}
+
+// parseMountinfo returns the real (block-backed) mounts from /proc/self/mountinfo.
+func parseMountinfo(data string) []Mount {
+	var out []Mount
+	for _, e := range ParseMountinfoAll(data) {
+		out = append(out, e.Mount)
 	}
 	return out
 }

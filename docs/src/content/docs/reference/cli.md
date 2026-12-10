@@ -20,6 +20,7 @@ One subcommand follows the flags:
 |---------|-------------|
 | `maintenance on [--for 2h] [--reason text]` | Publish a retained planned-maintenance request for this node (default 1 hour). Needs the `panopticon` section enabled. See [Panopticon integration](../../integrations/panopticon/#the-maintenance-command) |
 | `maintenance off` | End the request |
+| `storage` | Print the storage topology (disks, arrays, ZFS, mounts) as JSON and exit. Needs `lsblk`, not the `panopticon` section, and never publishes. See [Panopticon integration](../../integrations/panopticon/#the-storage-command) |
 
 Flags use Go's flag parser, so both `-flag` and `--flag` forms work (for example `-once` and `--once` are equivalent). `--config` and `-c` are the same option.
 

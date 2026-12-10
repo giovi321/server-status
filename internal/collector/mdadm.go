@@ -17,16 +17,28 @@ type RaidArray struct {
 	Failed             int
 	ResyncPct          int
 	ResyncActive       bool
+	Members            []RaidMember
+	Map                string // the [UU_] status map, "" when absent
+}
+
+// RaidMember is one device of an md array, as listed on its /proc/mdstat header line.
+type RaidMember struct {
+	Name string // kernel name, "sda1"
+	Slot int    // the number in brackets, sda1[0] -> 0
+	Role string // "active", "spare" ((S) mark) or "faulty" ((F) mark)
 }
 
 var (
-	mdHeader   = regexp.MustCompile(`^(md\d+)\s*:\s*(\S+)(?:\s+(\S+))?`)
+	mdHeader   = regexp.MustCompile(`^(md\d+)\s*:\s*(\S+)(.*)$`)
+	mdMember   = regexp.MustCompile(`^(.+)\[(\d+)\]((?:\([A-Z]\))*)$`)
+	mdMap      = regexp.MustCompile(`\[([U_]+)\]`)
 	mdCounts   = regexp.MustCompile(`\[(\d+)/(\d+)\]`)
 	mdRecovery = regexp.MustCompile(`(recovery|resync|reshape|check)\s*=\s*(\d+)(?:\.\d+)?%`)
 )
 
-// parseMdstat parses /proc/mdstat into a slice of arrays.
-func parseMdstat(data string) []RaidArray {
+// ParseMdstat parses /proc/mdstat into a slice of arrays.
+// A member mark other than (F) and (S), such as (W), (J) or (R), folds into "active".
+func ParseMdstat(data string) []RaidArray {
 	var arrays []RaidArray
 	var cur *RaidArray
 	flush := func() {
@@ -38,7 +50,22 @@ func parseMdstat(data string) []RaidArray {
 	for _, line := range strings.Split(data, "\n") {
 		if m := mdHeader.FindStringSubmatch(line); m != nil {
 			flush()
-			cur = &RaidArray{Name: m[1], State: m[2], Level: m[3]}
+			cur = &RaidArray{Name: m[1], State: m[2]}
+			for _, tok := range strings.Fields(m[3]) {
+				if mm := mdMember.FindStringSubmatch(tok); mm != nil {
+					slot, _ := strconv.Atoi(mm[2])
+					role := "active"
+					switch {
+					case strings.Contains(mm[3], "(F)"):
+						role = "faulty"
+					case strings.Contains(mm[3], "(S)"):
+						role = "spare"
+					}
+					cur.Members = append(cur.Members, RaidMember{Name: mm[1], Slot: slot, Role: role})
+				} else if cur.Level == "" && len(cur.Members) == 0 && !strings.HasPrefix(tok, "(") {
+					cur.Level = tok
+				}
+			}
 			continue
 		}
 		if cur == nil {
@@ -50,6 +77,9 @@ func parseMdstat(data string) []RaidArray {
 			if cur.Total >= cur.Active {
 				cur.Failed = cur.Total - cur.Active
 			}
+		}
+		if m := mdMap.FindStringSubmatch(line); m != nil && cur.Map == "" {
+			cur.Map = m[1]
 		}
 		if m := mdRecovery.FindStringSubmatch(line); m != nil {
 			cur.ResyncActive = true
@@ -90,7 +120,7 @@ func readMdstat() []RaidArray {
 	if err != nil {
 		return nil
 	}
-	return parseMdstat(string(data))
+	return ParseMdstat(string(data))
 }
 
 // Mdadm publishes mdadm RAID array health as sub-devices.

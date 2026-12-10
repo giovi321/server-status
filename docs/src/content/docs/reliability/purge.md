@@ -31,6 +31,8 @@ mosquitto_sub -h <broker> -t 'server-status/<node>/#' -v --retained-only
 The uninstaller stops the service before purging so the running agent and the purge do not fight over the shared MQTT client id. If you run `--purge` by hand against a host whose service is still running, stop the service first (`systemctl stop server-status`).
 :::
 
+With the `panopticon` section enabled, `--purge` also clears the retained Panopticon topics: manifest, maintenance, containers and storage. See [Panopticon integration](../../integrations/panopticon/).
+
 ## When to use it
 
 - As part of decommissioning a host (the uninstaller does this)
