@@ -20,7 +20,7 @@ A collector is a pure reader of one data source (`/proc`, `/sys`, or a standard 
 | `swap` | swap is configured (`SwapTotal > 0`) | Swap used % | host |
 | `uptime` | `/proc/uptime` readable | Uptime in days | host |
 | `load` | `/proc/loadavg` readable | Load 1m/5m/15m | host |
-| `filesystem` | at least one real mount | Per-mount usage, size, inodes, type, read-only. `nfsd`, lxcfs and pmxcfs (`/etc/pve`) mounts are not reported, so after an upgrade their old Home Assistant filesystem sensors stop updating and can be deleted in HA | host, per mount |
+| `filesystem` | at least one real mount | Per-mount usage, size, inodes, type, read-only. From v1.5.1, `nfsd`, lxcfs and pmxcfs (`/etc/pve`) mounts are not reported, so after an upgrade their old Home Assistant filesystem sensors stop updating and can be deleted in HA | host, per mount |
 | `network` | at least one real interface | Per-interface rx/tx rate and link state | host, per interface |
 | `temperature` | a hwmon `tempN_input` exists | Per-sensor temperature | host, per sensor |
 | `apt` | `apt-get` present | Updates, security updates, reboot-required | host |
