@@ -88,3 +88,69 @@ func TestFsInodePercent(t *testing.T) {
 		t.Fatalf("zero files: %d", got)
 	}
 }
+
+func TestParseMountinfoAllFields(t *testing.T) {
+	in := "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n" +
+		"60 28 8:17 /data /srv/data rw,relatime shared:5 - ext4 /dev/sdb1 rw\n" +
+		"61 28 0:52 / /tank/media rw,xattr shared:7 - zfs tank/media rw\n" +
+		"62 28 0:61 / /mnt/backup rw,relatime shared:9 - nfs4 host2:/srv/backup rw\n" +
+		"22 28 0:21 / /proc rw,nosuid shared:14 - proc proc rw\n"
+	got := ParseMountinfoAll(in)
+	if len(got) != 4 {
+		t.Fatalf("expected 4 entries, got %d: %+v", len(got), got)
+	}
+	by := map[string]MountEntry{}
+	for _, e := range got {
+		by[e.Target] = e
+	}
+	if e := by["/"]; e.MajMin != "8:1" || e.Root != "/" || e.Source != "/dev/sda1" {
+		t.Errorf("root: %+v", e)
+	}
+	if e := by["/srv/data"]; e.MajMin != "8:17" || e.Root != "/data" {
+		t.Errorf("bind: %+v", e)
+	}
+	if e := by["/tank/media"]; e.Source != "tank/media" || e.FSType != "zfs" || e.MajMin != "0:52" {
+		t.Errorf("zfs: %+v", e)
+	}
+	if e := by["/mnt/backup"]; e.Source != "host2:/srv/backup" || e.FSType != "nfs4" || e.MajMin != "0:61" {
+		t.Errorf("nfs: %+v", e)
+	}
+	if _, ok := by["/proc"]; ok {
+		t.Error("proc should be absent")
+	}
+}
+
+func TestParseMountinfoAllUnescapesRootAndLastWins(t *testing.T) {
+	in := "100 1 8:1 /my\\040dir /data rw - ext4 /dev/sdb1 rw\n" +
+		"101 1 8:2 /second /data ro - xfs /dev/sdc1 ro\n"
+	got := ParseMountinfoAll(in)
+	if len(got) != 1 || got[0].MajMin != "8:2" || got[0].Root != "/second" {
+		t.Fatalf("last mount should win: %+v", got)
+	}
+	got = ParseMountinfoAll("100 1 8:1 /my\\040dir /data rw - ext4 /dev/sdb1 rw\n")
+	if len(got) != 1 || got[0].Root != "/my dir" {
+		t.Fatalf("root unescape: %+v", got)
+	}
+}
+
+func TestIsPseudoFS(t *testing.T) {
+	if !IsPseudoFS("proc") || !IsPseudoFS("tmpfs") || IsPseudoFS("ext4") || IsPseudoFS("zfs") {
+		t.Error("unexpected IsPseudoFS result")
+	}
+}
+
+func TestParseMountinfoUnchanged(t *testing.T) {
+	got := parseMountinfo(mountinfoFixture)
+	want := []Mount{
+		{Source: "/dev/mapper/vg-root", Target: "/", FSType: "ext4", ReadOnly: false},
+		{Source: "/dev/mapper/vg-storage", Target: "/mnt/storage", FSType: "xfs", ReadOnly: true},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("entry %d: got %+v want %+v", i, got[i], want[i])
+		}
+	}
+}

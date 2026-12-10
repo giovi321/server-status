@@ -65,14 +65,27 @@ func zfsMetrics(z ZpoolInfo) []model.Metric {
 	return out
 }
 
-func zpoolPath() string {
-	for _, p := range []string{"/usr/sbin/zpool", "/sbin/zpool", "/usr/bin/zpool"} {
+// ZpoolBinary returns the zpool path, or "" when it is absent.
+func ZpoolBinary() string { return firstExisting("/usr/sbin/zpool", "/sbin/zpool", "/usr/bin/zpool") }
+
+// ZfsBinary returns the zfs path, or "" when it is absent.
+func ZfsBinary() string { return firstExisting("/usr/sbin/zfs", "/sbin/zfs", "/usr/bin/zfs") }
+
+// LsblkBinary returns the lsblk path, or "" when it is absent.
+func LsblkBinary() string {
+	return firstExisting("/usr/bin/lsblk", "/bin/lsblk", "/usr/sbin/lsblk", "/sbin/lsblk")
+}
+
+func firstExisting(paths ...string) string {
+	for _, p := range paths {
 		if _, err := os.Stat(p); err == nil {
 			return p
 		}
 	}
 	return ""
 }
+
+func zpoolPath() string { return ZpoolBinary() }
 
 func readZpools(ctx context.Context) []ZpoolInfo {
 	bin := zpoolPath()

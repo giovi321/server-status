@@ -15,6 +15,7 @@ Everything on this page is off by default. Without a `panopticon` section in the
 | Lifecycle events | `<base>/<node>/panopticon/event` | no | Know when the host booted and when an `offline` is a planned stop rather than an outage |
 | Maintenance | `<base>/<node>/panopticon/maintenance` | yes | Hold paging for this host while you work on it |
 | Containers | `<base>/<node>/panopticon/containers` | yes | Build one node per container and compose stack, with restart policy, restart count and exit code |
+| Storage layout | `<base>/<node>/panopticon/storage` | yes | Draw the disk, array, volume and mount graph of this host, and map each disk to its SMART component |
 | Refresh on demand | `<base>/<node>/cmd/refresh` (existing) | no | Ask for a fresh snapshot during triage or to confirm a recovery |
 | Problem detail | `.../attributes` (existing) | as `retain` | Show which units failed, which containers are listed, and so on |
 
@@ -86,7 +87,7 @@ Published retained on every broker (re)connect.
 - `interval` is seconds between publish cycles
 - `boot` is the host's boot time from `/proc/stat`; `started` is when this agent process started
 - `commands` lists what the [command topics](../../control/mqtt/) accept
-- `features` is optional and lists optional topics this agent publishes. `containers` is present when the containers topic is active
+- `features` is optional and lists optional topics this agent publishes. `containers` is present when the containers topic is active, and `storage` when the storage topic is active
 
 ### Lifecycle events
 
@@ -152,6 +153,100 @@ Available from the first release after v1.2.0. Published retained, only when the
 
 Compatibility: an agent without this feature sends no containers topic, and Panopticon falls back to the container list in the `docker/docker_containers` attributes. A Panopticon that does not know the topic ignores it. Home Assistant never reads it.
 
+### Storage
+
+Available from v1.5.0. Published retained, only when the `panopticon` section is enabled and `lsblk` is found. There is no separate switch. The agent collects it every cycle within the 20 second collector timeout, publishes when it changed (ignoring `at`), and publishes again after 10 unchanged cycles, so the retained `at` shows the agent is alive. A forced refresh (`cmd/refresh`) publishes it whatever changed.
+
+```json
+{"v": 1, "at": "2026-12-07T10:00:00Z", "complete": true,
+ "devices": [
+  {"id": "sda", "type": "disk", "size": 2000398934016, "model": "EXAMPLE HDD 2TB",
+   "serial": "SER0001", "wwn": "0x5000c500aaaa0001", "rota": true, "tran": "sata",
+   "component": "disk-ser0001"},
+  {"id": "sda1", "type": "part", "parents": ["sda"], "size": 2000397795328,
+   "fstype": "linux_raid_member", "uuid": "11111111-2222-3333-4444-555555555555"},
+  {"id": "sdb", "type": "disk", "size": 2000398934016, "model": "EXAMPLE HDD 2TB",
+   "serial": "SER0002", "wwn": "0x5000c500aaaa0002", "rota": true, "tran": "sata",
+   "component": "disk-ser0002"},
+  {"id": "sdb1", "type": "part", "parents": ["sdb"], "size": 2000397795328,
+   "fstype": "linux_raid_member"},
+  {"id": "md0", "type": "raid1", "parents": ["sda1", "sdb1"], "size": 2000263577600,
+   "fstype": "ext4",
+   "md": {"level": "raid1", "state": "active", "degraded": false,
+          "members": [{"id": "sda1", "slot": 0, "role": "active"},
+                      {"id": "sdb1", "slot": 1, "role": "active"}]}},
+  {"id": "sdc", "type": "disk", "size": 2000398934016, "model": "EXAMPLE HDD 2TB",
+   "serial": "SER0003", "wwn": "0x5000c500aaaa0003", "rota": true, "tran": "sata",
+   "component": "disk-ser0003"},
+  {"id": "sdc1", "type": "part", "parents": ["sdc"], "size": 2000397795328,
+   "fstype": "zfs_member"},
+  {"id": "sdd", "type": "disk", "size": 2000398934016, "model": "EXAMPLE HDD 2TB",
+   "serial": "SER0004", "wwn": "0x5000c500aaaa0004", "rota": true, "tran": "sata",
+   "component": "disk-ser0004"},
+  {"id": "sdd1", "type": "part", "parents": ["sdd"], "size": 2000397795328,
+   "fstype": "zfs_member"},
+  {"id": "zfs:tank", "type": "zpool", "parents": ["zfs:tank/mirror-0"], "size": 1995112529920,
+   "zfs": {"state": "ONLINE"}},
+  {"id": "zfs:tank/mirror-0", "type": "vdev", "vdev": "mirror", "parents": ["sdc1", "sdd1"],
+   "zfs": {"state": "ONLINE"}},
+  {"id": "zfs:tank/data", "type": "dataset", "parents": ["zfs:tank"], "mountpoint": "/tank/data"}],
+ "zfs_devices": [
+  {"vdev": "zfs:tank/mirror-0", "id": "sdc1", "path": "/dev/sdc1", "state": "ONLINE",
+   "read": 0, "write": 0, "cksum": 0},
+  {"vdev": "zfs:tank/mirror-0", "id": "sdd1", "path": "/dev/sdd1", "state": "ONLINE",
+   "read": 0, "write": 0, "cksum": 0}],
+ "mounts": [
+  {"target": "/", "device": "md0", "fstype": "ext4", "ro": false},
+  {"target": "/srv/share", "source": "host2:/export/share", "fstype": "nfs4", "ro": false}]}
+```
+
+Field rules:
+
+- `id` names a device inside this payload and is unique within it. It is the kernel name for block devices (`sda`, `md0`), `zfs:<pool>` for a pool, `zfs:<pool>/<vdev name>` for a vdev and `zfs:<dataset>` for a dataset or zvol. A kernel name such as `sda` can change across reboots, so `id` is not stable across reboots: `serial`, `wwn` and `uuid` are the stable keys, and a consumer matches devices on those
+- `type` is the `lsblk` type (`disk`, `part`, `raid1`, `lvm`, `crypt`, and so on) plus `zpool`, `vdev`, `dataset` and `zvol`. A consumer shows a `type` it does not know by its name
+- `parents` lists the ids a device is built from, for example both partitions under an md array. A device without `parents` is a root. Each device appears once, with all its parents, even when `lsblk` repeats it under each parent
+- All sizes are in bytes. `rota` is `true` for a rotational disk. Every string is cut at 256 bytes, on a character boundary
+- `parents` follows the build direction in ZFS too: a pool's parents are its top-level vdevs, a vdev's parents are its leaf devices, and a dataset or zvol has the pool as parent
+- `label` and `partlabel` are the filesystem and partition labels, `ro` is set for a read-only device, and a zvol's `kname` is its `zd*` kernel name, which joins the zvol to the `zd*` device and its partitions
+- `name` is set only when the `lsblk` name differs from the kernel name, which is the case for device-mapper devices
+- A disk carries `component`: the SMART collector's component for that kernel name when it has one, else `disk-<slug>` of the serial, else of the WWN, else of the kernel name. This is the rule the SMART metrics use, so a consumer can join a disk to its SMART items
+- `md` is present on an md array. `state` is the state word from `/proc/mdstat` (for example `active`, `inactive`) and `degraded` is a separate flag, set when a member is missing or failed, or the array is inactive. `level` is read even when `/proc/mdstat` shows `(auto-read-only)` before it
+- `zfs.state` is the pool or vdev state as `zpool status` prints it. A vdev has `vdev`, its kind: `mirror`, `raidz1` to `raidz3`, `draid`, `spare`, `replacing`, `indirect`, and so on. A pool carries `size` from `zpool list`
+- `zfs_devices` is a separate list of the leaf devices of each pool. `vdev` is the id of the enclosing vdev, or of the pool for a plain-disk vdev. `id` is the kernel name when the path resolved to a block device listed in `devices`, and is left out otherwise (file vdevs, devices dropped as virtual). `role` is left out for a data device and is `spare`, `cache`, `log`, `special` or `dedup` otherwise. `read`, `write` and `cksum` are the error counters, with unit suffixes such as `1.2K` expanded to rounded numbers (powers of 1000)
+- `mounts` lists real mounts only. `device` is the id of the device in this payload, found by major and minor number, or by name for btrfs and `/dev/mapper` sources. A mount of a pool's root dataset links to `zfs:<pool>`. A mount whose device is not in the payload (network, 9p, virtiofs) carries `source` instead. A mount whose device was cut by a limit keeps the cut id in `source` and has no `device`. `root` is set when it is not `/`. `squashfs` and `overlay` mounts are not reported
+- `loop`, `ram`, `zram`, `rom` and `nbd` devices are left out unless something is mounted from them. Snap loop devices are dropped because they are squashfs mounts
+
+Limits and failures:
+
+- At most 1000 `devices`, 500 `mounts` and 256 KiB of JSON. Past a count limit the agent cuts the device list (`zvol` entries first, then `dataset`, then other devices, from the end) or the mount list (from the end) on its own. Only when the JSON is still over 256 KiB does it keep cutting in the order `zvol`, `dataset`, other devices, mounts, `zfs_devices`. A mount whose device was cut keeps the device id in `source`. An md member naming a cut device is dropped, a `zfs_devices` entry of a cut vdev is dropped, and a `zfs_devices` `id` naming a cut device is cleared. It sets `complete` to `false` and counts every cut entry in `omitted`, including `zfs_devices` entries dropped with their vdev. A dataset or zvol whose id is already taken (a vdev of that name, or two names equal after the 256 byte cut) is skipped and counted in `omitted` too
+- A list is present (possibly `[]`) when its source was read, and absent when it was not
+- `complete` is `true` only when every source was read and nothing was cut. When a source failed, `complete` is `false` and `error` holds a short reason. A limit cut alone sets only `complete: false` and `omitted`, with no `error`. The reasons are `lsblk failed`, `zpool status failed`, `zpool list failed`, `zfs list failed`, `mdstat failed` or `mountinfo failed`
+- When `lsblk` fails, the payload has `complete: false`, `error` and no lists at all
+- When `zpool` or `zfs` fails, the block devices and mounts are published as usual, with `complete: false`, `error` and `"missing": ["zfs"]`
+- `missing` names the sections that were not read: `zfs`, `md` (`/proc/mdstat` unreadable) and `mounts` (`/proc/self/mountinfo` unreadable, in which case `mounts` is absent)
+- An incomplete payload never means "gone". A consumer marks nothing gone from it, and keeps what it knew for any section the payload does not carry
+
+Choices made in the agent, which a consumer can rely on:
+
+- `zpool status -P` is parsed as text. `-j` is not used, so the result does not depend on the OpenZFS release. The parser is tested against output from several releases
+- `zfs list` runs every cycle, and never lists snapshots. Datasets are listed only while mounted: a dataset appears as a `dataset` device only when `/proc/self/mountinfo` has a mount with filesystem type `zfs` and the dataset name as its source. Zvols are always listed. When `/proc/self/mountinfo` could not be read (`missing` has `mounts`), mounted and unmounted datasets cannot be told apart, so every dataset is listed
+- `zfs_devices` stays a separate list from the pool and vdev entries in `devices`
+- `md.state` is the `/proc/mdstat` state word, with `degraded` as its own flag
+- A pool's root dataset is not a separate device: it is the `zpool` device itself
+- Nested vdevs, such as a spare or a replacement in progress: a top-level vdev id is `zfs:<pool>/<name>`, and a nested one is the id of its enclosing vdev plus `/<name>` (for example `zfs:tank/mirror-0/replacing-1`). Leaves under a `dedup` group carry the role `dedup`
+- A zvol's partitions (`zd0p1`) name the zvol id as their parent. An `lsblk` `zd*` device that matches no zvol carries no `component`
+- The device and mount counts are applied on their own lists first (zvols, then datasets, then other devices from the end; mounts from the end). The 256 KiB limit then cuts in the combined order
+
+Compatibility: an agent without this feature sends no storage topic, and its manifest has no `storage` in `features`. A Panopticon that does not know the topic ignores it. Home Assistant never reads it, and no Home Assistant topic or discovery changes: the md, ZFS and filesystem metrics stay as they are.
+
+## The storage command
+
+```bash
+sudo server-status -c /etc/server-status/config.yaml storage
+```
+
+Prints the same payload to stdout as indented JSON. It does not need the `panopticon` section, never publishes, and fails when `lsblk` is not found. When `smartctl` is present it runs one SMART collect first, so `component` matches what the agent publishes.
+
 ## The maintenance command
 
 ```bash
@@ -171,4 +266,4 @@ Metrics whose detail does not fit a state publish it on their `attributes` topic
 
 ## Clean uninstall
 
-With the integration on, `--purge` also clears the retained manifest, maintenance and containers topics. See [Clean uninstall](../../reliability/purge/).
+With the integration on, `--purge` also clears the retained manifest, maintenance, containers and storage topics. See [Clean uninstall](../../reliability/purge/).

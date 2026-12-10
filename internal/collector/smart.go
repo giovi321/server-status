@@ -23,6 +23,7 @@ type Smart struct {
 	mu       sync.Mutex
 	cached   []model.Metric
 	cachedAt time.Time
+	comps    map[string]string // kernel name -> component, from the last full collect
 }
 
 func NewSmart(cfg config.Config) *Smart {
@@ -58,6 +59,7 @@ func (s *Smart) Collect(ctx context.Context) ([]model.Metric, error) {
 		return nil, nil
 	}
 	var out []model.Metric
+	comps := map[string]string{}
 	for _, disk := range physicalDisks("/sys/block") {
 		data, err := exec.CommandContext(ctx, bin, "--json", "-a", "/dev/"+disk).Output()
 		if err != nil && len(data) == 0 {
@@ -70,13 +72,35 @@ func (s *Smart) Collect(ctx context.Context) ([]model.Metric, error) {
 		if !hasSmartData(si) {
 			continue // no SMART capability: not a physical disk
 		}
+		comps[disk] = smartComponent(disk, si)
 		out = append(out, smartMetrics(s.cfg, disk, si)...)
+	}
+	if ctx.Err() == nil { // a cancelled run saw only some disks
+		s.setComponents(comps)
 	}
 	s.mu.Lock()
 	s.cached = out
 	s.cachedAt = time.Now()
 	s.mu.Unlock()
 	return out, nil
+}
+
+// Components returns a copy of the component of each disk the last full
+// collect published, keyed by kernel name. It is never nil.
+func (s *Smart) Components() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string, len(s.comps))
+	for k, v := range s.comps {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Smart) setComponents(c map[string]string) {
+	s.mu.Lock()
+	s.comps = c
+	s.mu.Unlock()
 }
 
 func smartComponent(disk string, si SmartInfo) string {

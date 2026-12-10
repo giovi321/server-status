@@ -54,6 +54,19 @@ func (m *MQTT) PublishPanopticonContainers(body []byte) error {
 	return tok.Error()
 }
 
+// PublishPanopticonStorage publishes the retained storage topology and waits
+// briefly for it to leave, so a failure is reported to the caller.
+func (m *MQTT) PublishPanopticonStorage(body []byte) error {
+	if m.client == nil || !m.client.IsConnected() {
+		return fmt.Errorf("mqtt sink not connected; skipping panopticon storage for %s", m.dev.Node)
+	}
+	tok := m.client.Publish(panopticon.StorageTopic(m.sc.BaseTopic, m.dev.Node), byte(m.sc.QoS), true, body)
+	if !tok.WaitTimeout(2 * time.Second) {
+		return fmt.Errorf("panopticon storage for %s: publish timed out", m.dev.Node)
+	}
+	return tok.Error()
+}
+
 // PublishPanopticonEvent publishes a lifecycle event (non-retained) and waits
 // briefly for it to leave, so a shutdown event goes out before offline.
 func (m *MQTT) PublishPanopticonEvent(body []byte) error {
@@ -291,6 +304,7 @@ func (m *MQTT) Purge(snap model.Snapshot) error {
 		clear(panopticon.ManifestTopic(m.sc.BaseTopic, m.dev.Node))
 		clear(panopticon.MaintenanceTopic(m.sc.BaseTopic, m.dev.Node))
 		clear(panopticon.ContainersTopic(m.sc.BaseTopic, m.dev.Node))
+		clear(panopticon.StorageTopic(m.sc.BaseTopic, m.dev.Node))
 	}
 
 	// 4) Availability last, then graceful disconnect (no LWT republish).

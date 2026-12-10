@@ -1,6 +1,9 @@
 package collector
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 // /proc/mdstat: a healthy md0 (raid1) and a degraded+resyncing md1 (raid5).
 const mdstatFixture = `Personalities : [raid1] [raid6] [raid5] [raid4]
@@ -15,7 +18,7 @@ unused devices: <none>
 `
 
 func TestParseMdstat(t *testing.T) {
-	arrays := parseMdstat(mdstatFixture)
+	arrays := ParseMdstat(mdstatFixture)
 	by := map[string]RaidArray{}
 	for _, a := range arrays {
 		by[a.Name] = a
@@ -35,7 +38,7 @@ func TestParseMdstat(t *testing.T) {
 
 func TestParseMdstatInactiveDegraded(t *testing.T) {
 	in := "md2 : inactive sdf1[0](S)\n      976630488 blocks super 1.2\n\nunused devices: <none>\n"
-	arrays := parseMdstat(in)
+	arrays := ParseMdstat(in)
 	if len(arrays) != 1 || arrays[0].Name != "md2" {
 		t.Fatalf("inactive array not parsed: %+v", arrays)
 	}
@@ -72,7 +75,7 @@ func resyncValue(t *testing.T, a RaidArray) any {
 // a finished check forever.
 func TestResyncProgressZeroWhenIdle(t *testing.T) {
 	by := map[string]RaidArray{}
-	for _, a := range parseMdstat(mdstatFixture) {
+	for _, a := range ParseMdstat(mdstatFixture) {
 		by[a.Name] = a
 	}
 	if v := resyncValue(t, by["md0"]); v != 0 {
@@ -80,5 +83,52 @@ func TestResyncProgressZeroWhenIdle(t *testing.T) {
 	}
 	if v := resyncValue(t, by["md1"]); v != 52 {
 		t.Fatalf("recovering md1 resync progress = %v, want 52", v)
+	}
+}
+
+func TestParseMdstatMembers(t *testing.T) {
+	in := "md0 : active raid1 sdb1[1] sda1[0]\n      1953382464 blocks super 1.2 [2/2] [UU]\n\nunused devices: <none>\n"
+	arrays := ParseMdstat(in)
+	if len(arrays) != 1 {
+		t.Fatalf("arrays: %+v", arrays)
+	}
+	a := arrays[0]
+	want := []RaidMember{{"sdb1", 1, "active"}, {"sda1", 0, "active"}}
+	if !reflect.DeepEqual(a.Members, want) || a.Map != "UU" || a.Level != "raid1" {
+		t.Fatalf("got %+v", a)
+	}
+}
+
+func TestParseMdstatFaultyAndSpare(t *testing.T) {
+	in := "md1 : active raid1 sdc2[2](S) sdb2[1](F) sda2[0]\n      1953382464 blocks super 1.2 [2/1] [U_]\n"
+	arrays := ParseMdstat(in)
+	if len(arrays) != 1 {
+		t.Fatalf("arrays: %+v", arrays)
+	}
+	a := arrays[0]
+	want := []RaidMember{{"sdc2", 2, "spare"}, {"sdb2", 1, "faulty"}, {"sda2", 0, "active"}}
+	if !reflect.DeepEqual(a.Members, want) || a.Map != "U_" {
+		t.Fatalf("got %+v", a)
+	}
+}
+
+func TestParseMdstatInactiveHasNoLevel(t *testing.T) {
+	in := "md127 : inactive sdd1[0](S)\n      976630488 blocks super 1.2\n"
+	arrays := ParseMdstat(in)
+	if len(arrays) != 1 {
+		t.Fatalf("arrays: %+v", arrays)
+	}
+	a := arrays[0]
+	want := []RaidMember{{"sdd1", 0, "spare"}}
+	if a.Level != "" || a.State != "inactive" || !reflect.DeepEqual(a.Members, want) || a.Map != "" {
+		t.Fatalf("got %+v", a)
+	}
+}
+
+func TestParseMdstatSkipsParenthesisedFlagsInLevel(t *testing.T) {
+	in := "md0 : active (auto-read-only) raid1 sda1[0] sdb1[1]\n      976630488 blocks super 1.2 [2/2] [UU]\n"
+	arrays := ParseMdstat(in)
+	if len(arrays) != 1 || arrays[0].Level != "raid1" || arrays[0].State != "active" {
+		t.Fatalf("got %+v", arrays)
 	}
 }

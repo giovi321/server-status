@@ -218,10 +218,75 @@ func TestPanopticonContainersRetained(t *testing.T) {
 	if err := m.Purge(model.Snapshot{Device: model.Device{Node: "web-vm", Identifier: "server-status-web-vm"}}); err != nil {
 		t.Fatal(err)
 	}
+	// A retained sentinel marks the end of the replay: once it arrives, the
+	// subscriber has been served every retained message the broker holds.
+	if err := PublishOnce(sc, "server-status-web-vm-sentinel", "server-status/web-vm/sentinel", []byte("x"), true); err != nil {
+		t.Fatal(err)
+	}
 	after, stopAfter := watch(t, port, "after")
 	defer stopAfter()
-	time.Sleep(300 * time.Millisecond)
+	waitFor(t, "retained replay", func() bool {
+		return index(after(), func(s seen) bool { return s.topic == "server-status/web-vm/sentinel" }) >= 0
+	})
 	if i := index(after(), func(s seen) bool { return s.topic == "server-status/web-vm/panopticon/containers" && s.body != "" }); i >= 0 {
 		t.Fatalf("containers topic survived the purge: %+v", after()[i])
+	}
+}
+
+// The storage topic is retained: a late subscriber still receives it.
+func TestPanopticonStorageRetained(t *testing.T) {
+	port := broker(t)
+	sc := config.SinkConfig{Host: "127.0.0.1", Port: port, BaseTopic: "server-status", DiscoveryPrefix: "homeassistant"}
+	m := NewMQTT(sc, model.Device{Node: "web-vm", Identifier: "server-status-web-vm"}, command.New())
+	if err := m.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err := m.PublishPanopticonStorage([]byte(`{"v":1,"complete":true,"devices":[],"zfs_devices":[],"mounts":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	late, stop := watch(t, port, "late")
+	defer stop()
+	waitFor(t, "retained storage", func() bool {
+		i := index(late(), func(s seen) bool { return s.topic == "server-status/web-vm/panopticon/storage" })
+		return i >= 0 && late()[i].retained
+	})
+}
+
+func TestPurgeClearsStorage(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		port := broker(t)
+		sc := config.SinkConfig{Host: "127.0.0.1", Port: port, BaseTopic: "server-status", DiscoveryPrefix: "homeassistant"}
+		m := NewMQTT(sc, model.Device{Node: "web-vm", Identifier: "server-status-web-vm"}, command.New())
+		if err := m.Connect(); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.PublishPanopticonStorage([]byte(`{"v":1}`)); err != nil {
+			t.Fatal(err)
+		}
+		if on {
+			m.SetPanopticonPurge()
+		}
+		if err := m.Purge(model.Snapshot{Device: model.Device{Node: "web-vm", Identifier: "server-status-web-vm"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := PublishOnce(sc, "server-status-web-vm-sentinel", "server-status/web-vm/sentinel", []byte("x"), true); err != nil {
+			t.Fatal(err)
+		}
+		w, stop := watch(t, port, "w")
+		waitFor(t, "retained replay", func() bool {
+			return index(w(), func(s seen) bool { return s.topic == "server-status/web-vm/sentinel" }) >= 0
+		})
+		if !on {
+			waitFor(t, "retained storage", func() bool {
+				return index(w(), func(s seen) bool { return s.topic == "server-status/web-vm/panopticon/storage" && s.body != "" }) >= 0
+			})
+		}
+		kept := index(w(), func(s seen) bool { return s.topic == "server-status/web-vm/panopticon/storage" && s.body != "" }) >= 0
+		stop()
+		_ = m.Close()
+		if kept == on {
+			t.Fatalf("purge with the integration on=%v: retained storage kept=%v", on, kept)
+		}
 	}
 }

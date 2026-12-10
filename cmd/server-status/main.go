@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -57,6 +58,12 @@ func main() {
 		case "maintenance":
 			if err := runMaintenance(cfg, dev.Node, flag.Args()[1:]); err != nil {
 				log.Fatalf("maintenance: %v", err)
+			}
+			return
+		case "storage":
+			if err := runStorage(cfg); err != nil {
+				fmt.Fprintf(os.Stderr, "storage: %v\n", err)
+				os.Exit(1)
 			}
 			return
 		default:
@@ -139,6 +146,22 @@ func main() {
 			Labels:  cfg.Panopticon.ContainerLabels,
 			Updates: dockerCol.Updates,
 			Now:     time.Now,
+		}
+	}
+
+	// The storage topology topic needs the integration and lsblk.
+	var smartCol *collector.Smart
+	for _, c := range cols {
+		if sm, ok := c.(*collector.Smart); ok {
+			smartCol = sm
+		}
+	}
+	var panoStorage *panopticon.StoragePublisher
+	if panoOn && collector.LsblkBinary() != "" {
+		pano.Features = append(pano.Features, "storage")
+		panoStorage = &panopticon.StoragePublisher{Sources: execStorage(), Now: time.Now}
+		if smartCol != nil {
+			panoStorage.Components = smartCol.Components
 		}
 	}
 
@@ -239,7 +262,7 @@ func main() {
 	}
 	publishUpdateState()
 
-	cycle := func() {
+	cycle := func(force bool) {
 		snap := detect.Snapshot(ctx, dev, cols)
 		for _, sk := range sinks {
 			if err := sk.Publish(snap); err != nil {
@@ -261,9 +284,31 @@ func main() {
 				return first
 			}
 			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			if _, err := panoContainers.Cycle(cctx); err != nil {
-				log.Printf("panopticon containers: %v", err)
+			func() {
+				defer recoverCycle("containers")
+				if _, err := panoContainers.Cycle(cctx); err != nil {
+					log.Printf("panopticon containers: %v", err)
+				}
+			}()
+			cancel()
+		}
+		if panoStorage != nil {
+			panoStorage.Publish = func(body []byte) error {
+				var first error
+				for _, mq := range mqttSinks {
+					if err := mq.PublishPanopticonStorage(body); err != nil && first == nil {
+						first = err
+					}
+				}
+				return first
 			}
+			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			func() {
+				defer recoverCycle("storage")
+				if _, err := panoStorage.Cycle(cctx, force); err != nil {
+					log.Printf("panopticon storage: %v", err)
+				}
+			}()
 			cancel()
 		}
 	}
@@ -281,7 +326,7 @@ func main() {
 	}
 	panoEvent(pano.StartEvent(time.Now()))
 
-	cycle()
+	cycle(false)
 	if *once {
 		return
 	}
@@ -317,11 +362,56 @@ func main() {
 			}
 			return
 		case <-ticker.C:
-			cycle()
+			cycle(false)
 		case <-refreshCh:
-			cycle()
+			cycle(true)
 		}
 	}
+}
+
+// recoverCycle keeps a panic in a Panopticon cycle (a parser fed odd command
+// output, say) from crashing the agent; it must be deferred.
+func recoverCycle(name string) {
+	if r := recover(); r != nil {
+		log.Printf("panopticon %s: panic: %v", name, r)
+	}
+}
+
+// execStorage returns the storage sources of the real system.
+func execStorage() panopticon.ExecStorage {
+	return panopticon.ExecStorage{
+		LsblkBin: collector.LsblkBinary(), ZpoolBin: collector.ZpoolBinary(), ZfsBin: collector.ZfsBinary(),
+	}
+}
+
+// runStorage collects the storage topology once and prints it as indented
+// JSON. It needs no sink and no panopticon section.
+func runStorage(cfg config.Config) error {
+	if collector.LsblkBinary() == "" {
+		return fmt.Errorf("lsblk not found")
+	}
+	// With smartctl, run one SMART collect so a disk's component matches what
+	// the daemon publishes. It has its own bounded context; without smartctl
+	// the components stay nil and the fallback names are used.
+	var comps map[string]string
+	if sm := collector.NewSmart(cfg); sm.Available() {
+		sctx, scancel := context.WithTimeout(context.Background(), 60*time.Second)
+		_, _ = sm.Collect(sctx)
+		scancel()
+		comps = sm.Components()
+		if len(comps) == 0 {
+			fmt.Fprintln(os.Stderr, "storage: smartctl returned no disks (usually not run as root); component falls back to serial, WWN or kernel name")
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	pl := panopticon.CollectStorage(ctx, execStorage(), comps, time.Now())
+	out, err := json.MarshalIndent(pl, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(out))
+	return nil
 }
 
 // runMaintenance publishes a planned-maintenance request for this node to
