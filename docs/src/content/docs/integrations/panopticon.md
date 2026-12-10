@@ -17,7 +17,7 @@ Everything on this page is off by default. Without a `panopticon` section in the
 | Containers | `<base>/<node>/panopticon/containers` | yes | Build one node per container and compose stack, with restart policy, restart count and exit code |
 | Storage layout | `<base>/<node>/panopticon/storage` | yes | Draw the disk, array, volume and mount graph of this host, and map each disk to its SMART component |
 | Refresh on demand | `<base>/<node>/cmd/refresh` (existing) | no | Ask for a fresh snapshot during triage or to confirm a recovery |
-| Problem detail | `.../attributes` (existing) | as `retain` | Show which units failed, which containers are listed, and so on |
+| Issue detail | `.../attributes` (existing) | as `retain` | Show which units failed, which containers are listed, and so on |
 
 The last two existed before the integration and work for every agent; Panopticon simply uses them.
 
@@ -126,7 +126,7 @@ Set by the `maintenance` command (below) and published retained, so the request 
 
 ### Containers
 
-Available from the first release after v1.2.0. Published retained, only when the `panopticon` section is enabled and the Docker CLI is present. The agent runs `docker ps -a` and one batched `docker inspect` per cycle, publishes when the list changed, and publishes again after 10 unchanged cycles, so the retained `at` shows the agent is alive.
+Available from v1.3.0. Published retained, only when the `panopticon` section is enabled and the Docker CLI is present. The agent runs `docker ps -a` and one batched `docker inspect` per cycle, publishes when the list changed, and publishes again after 10 unchanged cycles, so the retained `at` shows the agent is alive.
 
 ```json
 {"v": 1, "at": "2026-12-07T10:00:00Z", "complete": true, "engine": "27.3.1",
@@ -213,7 +213,7 @@ Field rules:
 - `md` is present on an md array. `state` is the state word from `/proc/mdstat` (for example `active`, `inactive`) and `degraded` is a separate flag, set when a member is missing or failed, or the array is inactive. `level` is read even when `/proc/mdstat` shows `(auto-read-only)` before it
 - `zfs.state` is the pool or vdev state as `zpool status` prints it. A vdev has `vdev`, its kind: `mirror`, `raidz1` to `raidz3`, `draid`, `spare`, `replacing`, `indirect`, and so on. A pool carries `size` from `zpool list`
 - `zfs_devices` is a separate list of the leaf devices of each pool. `vdev` is the id of the enclosing vdev, or of the pool for a plain-disk vdev. `id` is the kernel name when the path resolved to a block device listed in `devices`, and is left out otherwise (file vdevs, devices dropped as virtual). `role` is left out for a data device and is `spare`, `cache`, `log`, `special` or `dedup` otherwise. `read`, `write` and `cksum` are the error counters, with unit suffixes such as `1.2K` expanded to rounded numbers (powers of 1000)
-- `mounts` lists real mounts only. `device` is the id of the device in this payload, found by major and minor number, or by name for btrfs and `/dev/mapper` sources. A mount of a pool's root dataset links to `zfs:<pool>`. A mount whose device is not in the payload (network, 9p, virtiofs) carries `source` instead. A mount whose device was cut by a limit keeps the cut id in `source` and has no `device`. `root` is set when it is not `/`. `squashfs` and `overlay` mounts are not reported. Neither are `nfsd` and `fuse.lxcfs` (lxcfs) mounts, nor `fuse` mounts whose source is not `host:path` or `//host/share` (or `\\host\share`), such as pmxcfs on `/etc/pve`. The same filter applies to the filesystem sensors, so these mounts have no usage sensors either
+- `mounts` lists real mounts only. `device` is the id of the device in this payload, found by major and minor number, or by name for btrfs and `/dev/mapper` sources. A mount of a pool's root dataset links to `zfs:<pool>`. A mount whose device is not in the payload (network, 9p, virtiofs) carries `source` instead. A mount whose device was cut by a limit keeps the cut id in `source` and has no `device`. `root` is set when it is not `/`. `squashfs` and `overlay` mounts are not reported. From v1.5.1, `nfsd` and `fuse.lxcfs` (lxcfs) mounts are not reported either, nor `fuse` mounts whose source is not `host:path` or `//host/share` (or `\\host\share`), such as pmxcfs on `/etc/pve`. The same filter applies to the filesystem sensors, so these mounts have no usage sensors either
 - `loop`, `ram`, `zram`, `rom` and `nbd` devices are left out unless something is mounted from them. Snap loop devices are dropped because they are squashfs mounts
 
 Limits and failures:
@@ -260,9 +260,9 @@ sudo server-status -c /etc/server-status/config.yaml maintenance off
 
 Panopticon publishes `1` to `<base>/<node>/cmd/refresh`, the same command the Home Assistant Refresh button sends. The agent runs a collect-and-publish cycle at once and answers on `.../cmd/refresh/result`. No configuration is needed; the command exists whether or not the integration is on.
 
-## Problem detail
+## Issue detail
 
-Metrics whose detail does not fit a state publish it on their `attributes` topic, for example `systemd_failed_list` with `{"units": ["backup.service"]}`. Panopticon stores the latest attribute object with its item, so a problem on the host (for example on `systemd_failed_units`) can show the unit names next to it. See [MQTT topics](../../reference/topics/#attributes).
+Metrics whose detail does not fit a state publish it on their `attributes` topic, for example `systemd_failed_list` with `{"units": ["backup.service"]}`. Panopticon stores the latest attribute object with its item, so an issue on the host (for example on `systemd_failed_units`) can show the unit names next to it. See [MQTT topics](../../reference/topics/#attributes).
 
 ## Clean uninstall
 

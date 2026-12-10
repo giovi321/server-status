@@ -77,7 +77,7 @@ Read from hwmon. Instance is `<chip>-<sensor>` so identically named chips do not
 
 ## SMART (per disk sub-device)
 
-Each physical disk is a sub-device. A metric appears only when the value is present in the `smartctl` output, so ATA and NVMe disks expose different subsets.
+Each physical disk is a sub-device. A metric appears only when the value is present in the `smartctl` output, so ATA and NVMe disks expose different subsets. Virtual block devices (`loop`, `ram`, `dm-`, `md`, `sr`, `zram`, `nbd`) and any device for which `smartctl` returns no SMART data are not published as disks (from v1.4.1).
 
 | key | name | unit | kind | category | notes |
 |-----|------|------|------|----------|-------|
