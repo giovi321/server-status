@@ -227,11 +227,13 @@ func TestNoSecretShapes(t *testing.T) {
 
 func TestURLCleaned(t *testing.T) {
 	cases := map[string]string{
-		"https://u:p@example.net/hook?token=abc&x=1#f": "https://example.net/hook",
-		"https://example.net/hook":                     "https://example.net/hook",
-		"http://user@example.net:8080/a/b?q=1":         "http://example.net:8080/a/b",
-		"":                                             "",
-		"://bad url\x7f":                               "",
+		"https://u:p@example.net/hook?token=abc&x=1#f": "https://example.net/",
+		"https://example.net/hook":                     "https://example.net/",
+		"http://user@example.net:8080/a/b?q=1":         "http://example.net:8080/",
+		"mqtt://user:pw@192.0.2.5:1883/?token=x":       "mqtt://192.0.2.5:1883/",
+		"https://hooks.example.net/T000/secretpath":    "https://hooks.example.net/",
+		"":               "",
+		"://bad url\x7f": "",
 	}
 	for in, want := range cases {
 		if got := cleanURL(in); got != want {

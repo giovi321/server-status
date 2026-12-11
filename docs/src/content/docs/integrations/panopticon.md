@@ -181,7 +181,7 @@ Available from v1.6.0. Published retained, only when the `panopticon` section is
 }
 ```
 
-- `config` is built field by field from an allowlist. Sink `username`, `password` and `token`, and `control.http.token`, are never published. A sink URL is published without user info, query and fragment; a URL that cannot be parsed is left out
+- `config` is built field by field from an allowlist. Sink `username`, `password` and `token`, and `control.http.token`, are never published. A sink URL is published as scheme, host and port only, without user info, path, query and fragment; a URL that cannot be parsed is left out
 - `flags` carries the command-line values that shape behaviour. Today that is `interval`
 - `file_sha256` is the hash of the config file as the agent loaded it. The agent hashes the file every cycle. When the file on disk differs, it publishes again with `file_changed: true`, and again with `false` if the file returns to the loaded content. The agent has no reload, so a changed file takes effect after a restart
 - A payload with `v` above 1 is ignored as a whole

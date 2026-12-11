@@ -92,8 +92,9 @@ type PublishedConfig struct {
 	Panopticon      PublishedPanopticon `json:"panopticon"`
 }
 
-// cleanURL drops user info, query and fragment. An unparsable URL is
-// withheld entirely.
+// cleanURL keeps only scheme, host and port. User info, path, query and
+// fragment are dropped, since expanded environment values can put secrets
+// in any of them. An unparsable URL is withheld entirely.
 func cleanURL(raw string) string {
 	if raw == "" {
 		return ""
@@ -102,8 +103,7 @@ func cleanURL(raw string) string {
 	if err != nil || u.Host == "" {
 		return ""
 	}
-	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
-	return u.String()
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/"}).String()
 }
 
 // BuildPublished maps the agent config to what may leave the host.

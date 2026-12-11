@@ -138,7 +138,7 @@ func main() {
 
 	// The config topic publishes the effective config, secrets removed.
 	var panoConfig *panopticon.ConfigPublisher
-	if panoOn && !*once {
+	if panoOn {
 		pano.Features = append(pano.Features, panopticon.FeatureConfig)
 		absPath, err := filepath.Abs(*cfgPath)
 		if err != nil {
