@@ -16,6 +16,7 @@ Everything on this page is off by default. Without a `panopticon` section in the
 | Maintenance | `<base>/<node>/panopticon/maintenance` | yes | Hold paging for this host while you work on it |
 | Containers | `<base>/<node>/panopticon/containers` | yes | Build one node per container and compose stack, with restart policy, restart count and exit code |
 | Storage layout | `<base>/<node>/panopticon/storage` | yes | Draw the disk, array, volume and mount graph of this host, and map each disk to its SMART component |
+| Config | `<base>/<node>/panopticon/config` | yes | Show the agent's effective config, secrets removed, and warn when the file on disk no longer matches what the agent loaded |
 | Refresh on demand | `<base>/<node>/cmd/refresh` (existing) | no | Ask for a fresh snapshot during triage or to confirm a recovery |
 | Issue detail | `.../attributes` (existing) | as `retain` | Show which units failed, which containers are listed, and so on |
 
@@ -87,7 +88,7 @@ Published retained on every broker (re)connect.
 - `interval` is seconds between publish cycles
 - `boot` is the host's boot time from `/proc/stat`; `started` is when this agent process started
 - `commands` lists what the [command topics](../../control/mqtt/) accept
-- `features` is optional and lists optional topics this agent publishes. `containers` is present when the containers topic is active, and `storage` when the storage topic is active
+- `features` is optional and lists optional topics this agent publishes. `containers` is present when the containers topic is active, `storage` when the storage topic is active, and `config` when the config topic is active
 
 ### Lifecycle events
 
@@ -152,6 +153,40 @@ Available from v1.3.0. Published retained, only when the `panopticon` section is
 - Label keys are cut at 128 characters, values at 256, and each container keeps at most 20 labels
 
 Compatibility: an agent without this feature sends no containers topic, and Panopticon falls back to the container list in the `docker/docker_containers` attributes. A Panopticon that does not know the topic ignores it. Home Assistant never reads it.
+
+### Config
+
+Available from v1.6.0. Published retained, only when the `panopticon` section is enabled, on start and on every reconnect.
+
+```json
+{
+  "v": 1,
+  "agent": "server-status",
+  "version": "v1.6.0",
+  "config_path": "/etc/server-status/config.yaml",
+  "loaded_at": "2026-12-11T10:00:00Z",
+  "file_sha256": "9f2c...",
+  "file_changed": false,
+  "config": {
+    "node": "host1",
+    "hierarchy": "grouped",
+    "sinks": [{"type": "mqtt", "host": "192.0.2.5", "port": 1883, "base_topic": "server-status", "discovery_prefix": "homeassistant", "retain": true, "qos": 0, "on_change": false}],
+    "smart_attributes": "curated",
+    "control": {"http": {"enabled": false, "bind": "", "port": 0}},
+    "update": {"repo": "giovi321/server-status", "check_interval_seconds": 21600},
+    "rsnapshot": {"configs": [], "stuck_after": "12h", "margin": "8h"},
+    "panopticon": {"enabled": true, "kind": "host"}
+  },
+  "flags": {"interval": "60s"}
+}
+```
+
+- `config` is built field by field from an allowlist. Sink `username`, `password` and `token`, and `control.http.token`, are never published. A sink URL is published without user info, query and fragment; a URL that cannot be parsed is left out
+- `flags` carries the command-line values that shape behaviour. Today that is `interval`
+- `file_sha256` is the hash of the config file as the agent loaded it. The agent hashes the file every cycle. When the file on disk differs, it publishes again with `file_changed: true`, and again with `false` if the file returns to the loaded content. The agent has no reload, so a changed file takes effect after a restart
+- A payload with `v` above 1 is ignored as a whole
+
+Compatibility: an agent without this feature sends no config topic. A Panopticon that does not know the topic ignores it. Home Assistant never reads it.
 
 ### Storage
 
@@ -266,7 +301,7 @@ Metrics whose detail does not fit a state publish it on their `attributes` topic
 
 ## Clean uninstall
 
-With the integration on, `--purge` also clears the retained manifest, maintenance, containers and storage topics. See [Clean uninstall](../../reliability/purge/).
+With the integration on, `--purge` also clears the retained manifest, maintenance, containers, storage and config topics. See [Clean uninstall](../../reliability/purge/).
 
 ## Panopticon
 
