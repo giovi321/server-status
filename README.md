@@ -108,7 +108,7 @@ sudo ./scripts/install.sh
 
 ## Development
 
-Design specs and implementation plans live under `docs/superpowers/`. The documentation site source is under `docs/`. Parsers are unit-tested with fixtures and run on any OS; the collectors that read `/proc` and `/sys` are exercised on Linux.
+The documentation site source is under `docs/`. Parsers are unit-tested with fixtures and run on any OS; the collectors that read `/proc` and `/sys` are exercised on Linux.
 
 ```bash
 go test ./...
