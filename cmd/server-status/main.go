@@ -310,7 +310,7 @@ func main() {
 			}
 			func() {
 				defer recoverCycle("config")
-				if _, err := panoConfig.Cycle(false); err != nil {
+				if _, err := panoConfig.Cycle(force); err != nil {
 					log.Printf("panopticon config: %v", err)
 				}
 			}()

@@ -20,7 +20,7 @@ const FeatureConfig = "config"
 func ConfigTopic(base, node string) string { return base + "/" + node + "/panopticon/config" }
 
 // PublishedSink is the part of a sink that is safe to publish. Credentials
-// are never copied, and a URL loses its user info, query and fragment.
+// are never copied, and a URL keeps only its scheme, host and port.
 type PublishedSink struct {
 	Type            string `json:"type"`
 	Host            string `json:"host,omitempty"`
