@@ -1,7 +1,11 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestExpandEnv(t *testing.T) {
@@ -161,5 +165,122 @@ func TestPanopticonSection(t *testing.T) {
 func TestPanopticonRejectsUnknownKind(t *testing.T) {
 	if _, err := Load("testdata/panopticon-badkind.yaml"); err == nil {
 		t.Fatal("kind site accepted")
+	}
+}
+
+func loadInline(t *testing.T, body string) (Config, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("node: host1\n"+body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return Load(path)
+}
+
+func TestSmartTestsDefaults(t *testing.T) {
+	cfg, err := Load("testdata/minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.SmartTests
+	if s.Enabled {
+		t.Fatal("smart tests must be off when the block is absent")
+	}
+	if s.Type != "long" || s.Schedule.Every != "monthly" || s.Schedule.Day != "1" ||
+		s.Schedule.Window != "01:00-05:00" || s.Disks != "all" || s.MaxParallel != 0 ||
+		s.Stagger != 30*time.Second || s.PollInterval != 10*time.Minute || s.RunLimit != 7*24*time.Hour {
+		t.Fatalf("defaults %+v", s)
+	}
+	if len(s.Arrays) != 0 || len(s.Exclude) != 0 {
+		t.Fatalf("default lists %+v", s)
+	}
+	if cfg.StateDir != "/var/lib/server-status" {
+		t.Fatalf("state_dir default %q", cfg.StateDir)
+	}
+}
+
+func TestSmartTestsBlockWithoutEnabledStaysOff(t *testing.T) {
+	cfg, err := loadInline(t, "smart_tests:\n  type: short\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SmartTests.Enabled || cfg.SmartTests.Type != "short" {
+		t.Fatalf("%+v", cfg.SmartTests)
+	}
+}
+
+func TestSmartTestsSection(t *testing.T) {
+	cfg, err := Load("testdata/smart-tests.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.SmartTests
+	if !s.Enabled || s.Type != "short" || s.Schedule.Every != "weekly" || s.Schedule.Day != "wed" ||
+		s.Schedule.Window != "22:00-02:30" || s.Disks != "arrays" ||
+		len(s.Arrays) != 2 || s.Arrays[1] != "tank" || len(s.Exclude) != 2 || s.Exclude[0] != "ABC123" ||
+		s.MaxParallel != 2 || s.Stagger != 45*time.Second || s.PollInterval != 5*time.Minute ||
+		s.RunLimit != 72*time.Hour {
+		t.Fatalf("section %+v", s)
+	}
+	if cfg.StateDir != "/var/lib/host1-state" {
+		t.Fatalf("state_dir %q", cfg.StateDir)
+	}
+}
+
+func TestSmartTestsDurations(t *testing.T) {
+	cfg, err := loadInline(t, "smart_tests:\n  stagger: 30s\n  poll_interval: 10m\n  run_limit: 7d\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.SmartTests
+	if s.Stagger != 30*time.Second || s.PollInterval != 10*time.Minute || s.RunLimit != 7*24*time.Hour {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestSmartTestsInvalid(t *testing.T) {
+	cases := []struct {
+		name, body, key string
+	}{
+		{"type", "smart_tests:\n  type: medium\n", "smart_tests.type"},
+		{"every", "smart_tests:\n  schedule:\n    every: daily\n", "smart_tests.schedule.every"},
+		{"disks", "smart_tests:\n  disks: some\n", "smart_tests.disks"},
+		{"day high", "smart_tests:\n  schedule:\n    day: 29\n", "smart_tests.schedule.day"},
+		{"day zero", "smart_tests:\n  schedule:\n    day: 0\n", "smart_tests.schedule.day"},
+		{"window", "smart_tests:\n  schedule:\n    window: \"night\"\n", "smart_tests.schedule.window"},
+		{"window hour", "smart_tests:\n  schedule:\n    window: \"01:00-25:00\"\n", "smart_tests.schedule.window"},
+		{"arrays empty", "smart_tests:\n  disks: arrays\n", "smart_tests.arrays"},
+		{"stagger", "smart_tests:\n  stagger: soon\n", "smart_tests.stagger"},
+		{"poll_interval", "smart_tests:\n  poll_interval: -5m\n", "smart_tests.poll_interval"},
+		{"run_limit", "smart_tests:\n  run_limit: 7x\n", "smart_tests.run_limit"},
+		{"max_parallel", "smart_tests:\n  max_parallel: -1\n", "smart_tests.max_parallel"},
+		{"invalid while disabled", "smart_tests:\n  enabled: false\n  type: medium\n", "smart_tests.type"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := loadInline(t, c.body)
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if !strings.Contains(err.Error(), c.key) {
+				t.Fatalf("error %q does not name %q", err, c.key)
+			}
+		})
+	}
+}
+
+func TestWeeklyDay(t *testing.T) {
+	if _, err := loadInline(t, "smart_tests:\n  schedule:\n    every: weekly\n    day: wed\n"); err != nil {
+		t.Fatalf("weekday refused: %v", err)
+	}
+	if _, err := loadInline(t, "smart_tests:\n  schedule:\n    every: weekly\n    day: 15\n"); err == nil {
+		t.Fatal("weekly day 15 accepted")
+	}
+	if _, err := loadInline(t, "smart_tests:\n  schedule:\n    every: monthly\n    day: wed\n"); err == nil {
+		t.Fatal("monthly day wed accepted")
+	}
+	cfg, err := loadInline(t, "smart_tests:\n  schedule:\n    every: weekly\n")
+	if err != nil || cfg.SmartTests.Schedule.Day != "sun" {
+		t.Fatalf("weekly default day: %v %+v", err, cfg.SmartTests.Schedule)
 	}
 }

@@ -35,6 +35,10 @@ var publishedPaths = []string{
 	"rsnapshot.stuck_after", "rsnapshot.margin",
 	"panopticon.enabled", "panopticon.kind", "panopticon.address", "panopticon.tags",
 	"panopticon.doc", "panopticon.container_labels",
+	"state_dir",
+	"smart_tests.enabled", "smart_tests.type", "smart_tests.schedule.every", "smart_tests.schedule.day",
+	"smart_tests.schedule.window", "smart_tests.disks", "smart_tests.arrays", "smart_tests.exclude",
+	"smart_tests.max_parallel", "smart_tests.stagger", "smart_tests.poll_interval", "smart_tests.run_limit",
 }
 
 // leaves returns the yaml path of every leaf field of t. A struct or a slice
@@ -91,7 +95,7 @@ func setLeaf(v reflect.Value, parts []string, set bool) {
 			fv.SetString("https://example.net/x")
 		case reflect.Bool:
 			fv.SetBool(true)
-		case reflect.Int:
+		case reflect.Int, reflect.Int64:
 			fv.SetInt(4242)
 		case reflect.Slice:
 			fv.Set(reflect.ValueOf([]string{"x"}))
