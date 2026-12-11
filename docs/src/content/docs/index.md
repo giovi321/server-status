@@ -9,6 +9,8 @@ description: "Single-binary host metrics agent for MQTT and Home Assistant"
 
 **Single-binary host metrics agent for MQTT and Home Assistant**
 
+Formerly server-status-go; GitHub redirects the old URLs. Agents on v1.5.1 or earlier still update through that redirect.
+
 server-status runs on each of your Linux hosts, detects what hardware and software is present, and publishes the metrics that make sense for that host to an MQTT broker using Home Assistant discovery. Every host shows up in Home Assistant as its own device, with no manual entity configuration. The same snapshot can be POSTed to a webhook so a second consumer (for example n8n) sees exactly the same data.
 
 It is a pure state publisher. Thresholds, alerts, and automations live in Home Assistant (or whatever consumes the webhook), not in the agent.
@@ -78,7 +80,7 @@ It is a pure state publisher. Thresholds, alerts, and automations live in Home A
   <text x="874" y="240" class="ital" text-anchor="middle">+ buttons</text>
   <line x1="40" y1="304" x2="940" y2="304" stroke="rgba(28,25,23,0.10)" stroke-width="0.8"/>
   <text x="40" y="324" class="ital">Self-hosted. One static Go binary. No agent-side database.</text>
-  <text x="940" y="324" class="label" text-anchor="end">github.com/giovi321/server-status-go</text>
+  <text x="940" y="324" class="label" text-anchor="end">github.com/giovi321/server-status</text>
 </svg>
 </div>
 

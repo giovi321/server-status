@@ -84,7 +84,7 @@ The payload is published **retained**, so the entity has a version the moment Ho
   "installed_version": "v1.0.3",
   "latest_version": "v1.0.4",
   "title": "server-status v1.0.4",
-  "release_url": "https://github.com/giovi321/server-status-go/releases/tag/v1.0.4"
+  "release_url": "https://github.com/giovi321/server-status/releases/tag/v1.0.4"
 }
 ```
 

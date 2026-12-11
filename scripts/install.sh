@@ -9,7 +9,7 @@
 #   sudo ./install.sh --uninstall     stop the service, purge HA discovery, remove the unit
 #
 # One-liner (no clone, no manual download):
-#   curl -fsSL https://raw.githubusercontent.com/giovi321/server-status-go/main/scripts/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/giovi321/server-status/main/scripts/install.sh | sudo bash
 #
 # Binary resolution order:
 #   1. $SRC_BIN, if set
@@ -23,7 +23,7 @@
 # MQTT_PORT, MQTT_USERNAME, MQTT_PASSWORD) to skip that prompt.
 set -euo pipefail
 
-REPO=${REPO:-giovi321/server-status-go}
+REPO=${REPO:-giovi321/server-status}
 VERSION=${VERSION:-latest}
 BIN_DIR=/opt/server-status
 CFG_DIR=/etc/server-status

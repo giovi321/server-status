@@ -59,7 +59,7 @@ Pressing Install does not trust that cached answer: the `update` command always 
 </svg>
 </div>
 
-1. **Resolve the latest release** for `update.repo` (default `giovi321/server-status-go`) through the GitHub API, and locate the asset named `server-status-linux-<arch>` for this host's architecture plus its `.sha256` sibling
+1. **Resolve the latest release** for `update.repo` (default `giovi321/server-status`) through the GitHub API, and locate the asset named `server-status-linux-<arch>` for this host's architecture plus its `.sha256` sibling
 2. **Version gate**. If the latest tag equals the running version, stop and report `already up to date`
 3. **Download** the asset (bounded to 512 MB) and its checksum
 4. **Verify** the sha256. A mismatch, a missing checksum asset, or any fetch error aborts the update with the binary untouched
