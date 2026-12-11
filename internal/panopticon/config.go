@@ -1,0 +1,241 @@
+package panopticon
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/url"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/giovi321/server-status/internal/config"
+	"github.com/giovi321/server-status/internal/version"
+)
+
+// FeatureConfig is the manifest feature that announces the config topic.
+const FeatureConfig = "config"
+
+// ConfigTopic is the retained effective config of a node, secrets removed.
+func ConfigTopic(base, node string) string { return base + "/" + node + "/panopticon/config" }
+
+// PublishedSink is the part of a sink that is safe to publish. Credentials
+// are never copied, and a URL keeps only its scheme, host and port.
+type PublishedSink struct {
+	Type            string `json:"type"`
+	Host            string `json:"host,omitempty"`
+	Port            int    `json:"port,omitempty"`
+	BaseTopic       string `json:"base_topic,omitempty"`
+	DiscoveryPrefix string `json:"discovery_prefix,omitempty"`
+	Retain          bool   `json:"retain"`
+	QoS             int    `json:"qos"`
+	URL             string `json:"url,omitempty"`
+	OnChange        bool   `json:"on_change"`
+}
+
+// PublishedHTTP is the control server without its token.
+type PublishedHTTP struct {
+	Enabled bool   `json:"enabled"`
+	Bind    string `json:"bind"`
+	Port    int    `json:"port"`
+}
+
+// PublishedControl mirrors config.ControlConfig.
+type PublishedControl struct {
+	HTTP PublishedHTTP `json:"http"`
+}
+
+// PublishedRsnapshotEntry mirrors config.RsnapshotEntry.
+type PublishedRsnapshotEntry struct {
+	Path   string            `json:"path"`
+	Name   string            `json:"name,omitempty"`
+	MaxAge map[string]string `json:"max_age,omitempty"`
+}
+
+// PublishedRsnapshot mirrors config.RsnapshotConfig.
+type PublishedRsnapshot struct {
+	Configs    []PublishedRsnapshotEntry `json:"configs"`
+	StuckAfter string                    `json:"stuck_after"`
+	Margin     string                    `json:"margin"`
+}
+
+// PublishedUpdate mirrors config.UpdateConfig.
+type PublishedUpdate struct {
+	Repo                 string `json:"repo"`
+	CheckIntervalSeconds int    `json:"check_interval_seconds"`
+}
+
+// PublishedPanopticon mirrors config.PanopticonConfig.
+type PublishedPanopticon struct {
+	Enabled         bool     `json:"enabled"`
+	Kind            string   `json:"kind"`
+	Address         string   `json:"address,omitempty"`
+	Tags            []string `json:"tags,omitempty"`
+	Doc             string   `json:"doc,omitempty"`
+	ContainerLabels []string `json:"container_labels,omitempty"`
+}
+
+// PublishedConfig is the allowlisted view of config.Config. It is built field
+// by field in BuildPublished; nothing is copied by reflection, so a new config
+// field stays private until it is added here on purpose.
+type PublishedConfig struct {
+	Node            string              `json:"node"`
+	FriendlyName    string              `json:"friendly_name,omitempty"`
+	Parent          string              `json:"parent,omitempty"`
+	Hierarchy       string              `json:"hierarchy"`
+	Sinks           []PublishedSink     `json:"sinks"`
+	Disks           map[string]string   `json:"disks,omitempty"`
+	SmartAttributes string              `json:"smart_attributes"`
+	Control         PublishedControl    `json:"control"`
+	Update          PublishedUpdate     `json:"update"`
+	Rsnapshot       PublishedRsnapshot  `json:"rsnapshot"`
+	Panopticon      PublishedPanopticon `json:"panopticon"`
+}
+
+// cleanURL keeps only scheme, host and port. User info, path, query and
+// fragment are dropped, since expanded environment values can put secrets
+// in any of them. An unparsable URL is withheld entirely.
+func cleanURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/"}).String()
+}
+
+// BuildPublished maps the agent config to what may leave the host.
+func BuildPublished(c config.Config) PublishedConfig {
+	p := PublishedConfig{
+		Node: c.Node, FriendlyName: c.FriendlyName, Parent: c.Parent, Hierarchy: c.Hierarchy,
+		Sinks:           make([]PublishedSink, 0, len(c.Sinks)),
+		SmartAttributes: c.SmartAttributes,
+		Control: PublishedControl{HTTP: PublishedHTTP{
+			Enabled: c.Control.HTTP.Enabled, Bind: c.Control.HTTP.Bind, Port: c.Control.HTTP.Port}},
+		Update: PublishedUpdate{Repo: c.Update.Repo, CheckIntervalSeconds: c.Update.CheckIntervalSeconds},
+		Rsnapshot: PublishedRsnapshot{
+			Configs:    make([]PublishedRsnapshotEntry, 0, len(c.Rsnapshot.Configs)),
+			StuckAfter: c.Rsnapshot.StuckAfter, Margin: c.Rsnapshot.Margin},
+		Panopticon: PublishedPanopticon{
+			Enabled: c.Panopticon.Enabled, Kind: c.Panopticon.Kind, Address: c.Panopticon.Address,
+			Tags: c.Panopticon.Tags, Doc: c.Panopticon.Doc, ContainerLabels: c.Panopticon.ContainerLabels},
+	}
+	if len(c.Disks) > 0 {
+		p.Disks = make(map[string]string, len(c.Disks))
+		for k, v := range c.Disks {
+			p.Disks[k] = v
+		}
+	}
+	for _, s := range c.Sinks {
+		p.Sinks = append(p.Sinks, PublishedSink{
+			Type: s.Type, Host: s.Host, Port: s.Port, BaseTopic: s.BaseTopic,
+			DiscoveryPrefix: s.DiscoveryPrefix, Retain: s.Retain, QoS: s.QoS,
+			URL: cleanURL(s.URL), OnChange: s.OnChange})
+	}
+	for _, e := range c.Rsnapshot.Configs {
+		pe := PublishedRsnapshotEntry{Path: e.Path, Name: e.Name}
+		if len(e.MaxAge) > 0 {
+			pe.MaxAge = make(map[string]string, len(e.MaxAge))
+			for k, v := range e.MaxAge {
+				pe.MaxAge[k] = v
+			}
+		}
+		p.Rsnapshot.Configs = append(p.Rsnapshot.Configs, pe)
+	}
+	return p
+}
+
+// ConfigMessage is the retained payload of the config topic.
+type ConfigMessage struct {
+	V           int               `json:"v"`
+	Agent       string            `json:"agent"`
+	Version     string            `json:"version"`
+	ConfigPath  string            `json:"config_path"`
+	LoadedAt    string            `json:"loaded_at"`
+	FileSHA256  string            `json:"file_sha256"`
+	FileChanged bool              `json:"file_changed"`
+	Config      PublishedConfig   `json:"config"`
+	Flags       map[string]string `json:"flags"`
+}
+
+// ConfigPayload renders the config topic payload. fileSHA is the hash of the
+// file as the agent loaded it; changed says the file on disk differs now.
+// flags are the command-line values that shape behaviour, already allowlisted
+// by the caller.
+func ConfigPayload(c config.Config, path string, loadedAt time.Time, fileSHA string, changed bool, flags map[string]string) ([]byte, error) {
+	if flags == nil {
+		flags = map[string]string{}
+	}
+	return json.Marshal(ConfigMessage{
+		V: V, Agent: AgentName, Version: version.Version, ConfigPath: path,
+		LoadedAt: stamp(loadedAt), FileSHA256: fileSHA, FileChanged: changed,
+		Config: BuildPublished(c), Flags: flags,
+	})
+}
+
+// FileSHA is the hex SHA-256 of a config file's bytes.
+func FileSHA(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// ConfigPublisher publishes the config topic: once, then again whenever the
+// file on disk starts or stops differing from what the agent loaded. The agent
+// has no reload, so a differing file means a restart is due.
+type ConfigPublisher struct {
+	Config    config.Config
+	Path      string
+	LoadedAt  time.Time
+	LoadedSHA string
+	Flags     map[string]string
+	// Read returns the current file; nil means os.ReadFile.
+	Read func(path string) ([]byte, error)
+	// Publish sends the payload to every sink.
+	Publish func([]byte) error
+
+	mu   sync.Mutex
+	sent string // state of the last payload that went out
+}
+
+// Render builds the payload for the file as it is now. When the file cannot be
+// read it reports the loaded state rather than a change.
+func (p *ConfigPublisher) Render() ([]byte, string, error) {
+	changed := false
+	read := p.Read
+	if read == nil {
+		read = os.ReadFile
+	}
+	if raw, err := read(p.Path); err == nil {
+		changed = FileSHA(raw) != p.LoadedSHA
+	}
+	body, err := ConfigPayload(p.Config, p.Path, p.LoadedAt, p.LoadedSHA, changed, p.Flags)
+	state := "loaded"
+	if changed {
+		state = "changed"
+	}
+	return body, state, err
+}
+
+// Cycle publishes when the state differs from the last one that went out, or
+// when force is set. It reports whether a payload was sent.
+func (p *ConfigPublisher) Cycle(force bool) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	body, state, err := p.Render()
+	if err != nil {
+		return false, err
+	}
+	if !force && state == p.sent {
+		return false, nil
+	}
+	if p.Publish == nil {
+		return false, nil
+	}
+	if err := p.Publish(body); err != nil {
+		return false, err
+	}
+	p.sent = state
+	return true, nil
+}

@@ -102,6 +102,7 @@ Published only when the `panopticon` section of the config is enabled:
 <base>/<node>/panopticon/maintenance   retained JSON, set by the maintenance command
 <base>/<node>/panopticon/containers    retained JSON, container inventory; needs Docker too
 <base>/<node>/panopticon/storage       retained JSON, disk, array, volume and mount graph; needs lsblk
+<base>/<node>/panopticon/config        retained JSON, effective config with secrets removed
 ```
 
 Payloads and their versioning are on the [Panopticon integration](../../integrations/panopticon/) page.
