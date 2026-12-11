@@ -253,6 +253,64 @@ func TestPanopticonStorageRetained(t *testing.T) {
 	})
 }
 
+// The config topic is retained, both from the on-connect publish and from a
+// direct call.
+func TestPanopticonConfigRetained(t *testing.T) {
+	port := broker(t)
+	sc := config.SinkConfig{Host: "127.0.0.1", Port: port, BaseTopic: "server-status", DiscoveryPrefix: "homeassistant"}
+	m := NewMQTT(sc, model.Device{Node: "web-vm", Identifier: "server-status-web-vm"}, command.New())
+	m.SetPanopticonConfig(func() ([]byte, error) { return []byte(`{"v":1}`), nil })
+	if err := m.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	isConfig := func(s seen) bool {
+		return s.topic == "server-status/web-vm/panopticon/config" && s.body == `{"v":1}` && s.retained
+	}
+	late, stop := watch(t, port, "late")
+	defer stop()
+	waitFor(t, "retained config after connect", func() bool { return index(late(), isConfig) >= 0 })
+
+	if err := m.PublishPanopticonConfig([]byte(`{"v":1,"direct":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	late2, stop2 := watch(t, port, "late2")
+	defer stop2()
+	waitFor(t, "retained config from direct publish", func() bool {
+		return index(late2(), func(s seen) bool {
+			return s.topic == "server-status/web-vm/panopticon/config" && s.body == `{"v":1,"direct":true}` && s.retained
+		}) >= 0
+	})
+}
+
+func TestPurgeClearsConfig(t *testing.T) {
+	port := broker(t)
+	sc := config.SinkConfig{Host: "127.0.0.1", Port: port, BaseTopic: "server-status", DiscoveryPrefix: "homeassistant"}
+	m := NewMQTT(sc, model.Device{Node: "web-vm", Identifier: "server-status-web-vm"}, command.New())
+	if err := m.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.PublishPanopticonConfig([]byte(`{"v":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	m.SetPanopticonPurge()
+	if err := m.Purge(model.Snapshot{Device: model.Device{Node: "web-vm", Identifier: "server-status-web-vm"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishOnce(sc, "server-status-web-vm-sentinel", "server-status/web-vm/sentinel", []byte("x"), true); err != nil {
+		t.Fatal(err)
+	}
+	w, stop := watch(t, port, "w")
+	defer stop()
+	defer m.Close()
+	waitFor(t, "retained replay", func() bool {
+		return index(w(), func(s seen) bool { return s.topic == "server-status/web-vm/sentinel" }) >= 0
+	})
+	if i := index(w(), func(s seen) bool { return s.topic == "server-status/web-vm/panopticon/config" && s.body != "" }); i >= 0 {
+		t.Fatalf("config topic survived the purge: %+v", w()[i])
+	}
+}
+
 func TestPurgeClearsStorage(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		port := broker(t)

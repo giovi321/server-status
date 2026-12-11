@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -46,6 +47,10 @@ func main() {
 		log.Fatal("missing -c/--config")
 	}
 
+	// Hash the file before loading it, so an edit that lands in between shows
+	// as a change rather than going unnoticed.
+	loadedRaw, _ := os.ReadFile(*cfgPath)
+	loadedAt := time.Now()
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		log.Fatalf("config: %v", err)
@@ -131,6 +136,20 @@ func main() {
 	}
 	panoOn := cfg.Panopticon.Enabled
 
+	// The config topic publishes the effective config, secrets removed.
+	var panoConfig *panopticon.ConfigPublisher
+	if panoOn {
+		pano.Features = append(pano.Features, panopticon.FeatureConfig)
+		absPath, err := filepath.Abs(*cfgPath)
+		if err != nil {
+			absPath = *cfgPath
+		}
+		panoConfig = &panopticon.ConfigPublisher{
+			Config: cfg, Path: absPath, LoadedAt: loadedAt, LoadedSHA: panopticon.FileSHA(loadedRaw),
+			Flags: map[string]string{"interval": fmt.Sprintf("%ds", *loopSecs)},
+		}
+	}
+
 	// The container inventory topic needs the integration and Docker.
 	var dockerCol *collector.Docker
 	for _, c := range cols {
@@ -174,6 +193,12 @@ func main() {
 				mq.SetPanopticonPurge()
 				if !*purge {
 					mq.SetPanopticonManifest(func() ([]byte, error) { return pano.Manifest(time.Now()) })
+					if panoConfig != nil {
+						mq.SetPanopticonConfig(func() ([]byte, error) {
+							body, _, err := panoConfig.Render()
+							return body, err
+						})
+					}
 				}
 			}
 			sinks = append(sinks, mq)
@@ -273,6 +298,23 @@ func main() {
 			ctrl.Update(snap)
 		}
 		watchdog.Ping()
+		if panoConfig != nil {
+			panoConfig.Publish = func(body []byte) error {
+				var first error
+				for _, mq := range mqttSinks {
+					if err := mq.PublishPanopticonConfig(body); err != nil && first == nil {
+						first = err
+					}
+				}
+				return first
+			}
+			func() {
+				defer recoverCycle("config")
+				if _, err := panoConfig.Cycle(force); err != nil {
+					log.Printf("panopticon config: %v", err)
+				}
+			}()
+		}
 		if panoContainers != nil {
 			panoContainers.Publish = func(body []byte) error {
 				var first error

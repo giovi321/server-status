@@ -30,6 +30,9 @@ type MQTT struct {
 	// manifest, when set, renders the retained Panopticon manifest published
 	// on every (re)connect. Nil keeps the Panopticon topics untouched.
 	manifest func() ([]byte, error)
+	// panoConfig, when set, renders the retained config topic published on
+	// every (re)connect.
+	panoConfig func() ([]byte, error)
 	// panoPurge marks the integration on, for Purge.
 	panoPurge bool
 }
@@ -40,6 +43,22 @@ func (m *MQTT) SetPanopticonPurge() { m.panoPurge = true }
 // SetPanopticonManifest switches on the Panopticon manifest. Call it before
 // Connect.
 func (m *MQTT) SetPanopticonManifest(fn func() ([]byte, error)) { m.manifest = fn }
+
+// SetPanopticonConfig switches on the config topic. Call it before Connect.
+func (m *MQTT) SetPanopticonConfig(fn func() ([]byte, error)) { m.panoConfig = fn }
+
+// PublishPanopticonConfig publishes the retained config and waits briefly for
+// it to leave, so a failure is reported to the caller.
+func (m *MQTT) PublishPanopticonConfig(body []byte) error {
+	if m.client == nil || !m.client.IsConnected() {
+		return fmt.Errorf("mqtt sink not connected; skipping panopticon config for %s", m.dev.Node)
+	}
+	tok := m.client.Publish(panopticon.ConfigTopic(m.sc.BaseTopic, m.dev.Node), byte(m.sc.QoS), true, body)
+	if !tok.WaitTimeout(2 * time.Second) {
+		return fmt.Errorf("panopticon config for %s: publish timed out", m.dev.Node)
+	}
+	return tok.Error()
+}
 
 // PublishPanopticonContainers publishes the retained container inventory and
 // waits briefly for it to leave, so a failure is reported to the caller.
@@ -120,6 +139,11 @@ func (m *MQTT) Connect() error {
 		if m.manifest != nil {
 			if body, err := m.manifest(); err == nil {
 				c.Publish(panopticon.ManifestTopic(m.sc.BaseTopic, m.dev.Node), byte(m.sc.QoS), true, body)
+			}
+		}
+		if m.panoConfig != nil {
+			if body, err := m.panoConfig(); err == nil {
+				c.Publish(panopticon.ConfigTopic(m.sc.BaseTopic, m.dev.Node), byte(m.sc.QoS), true, body)
 			}
 		}
 		if m.disp != nil {
@@ -305,6 +329,7 @@ func (m *MQTT) Purge(snap model.Snapshot) error {
 		clear(panopticon.MaintenanceTopic(m.sc.BaseTopic, m.dev.Node))
 		clear(panopticon.ContainersTopic(m.sc.BaseTopic, m.dev.Node))
 		clear(panopticon.StorageTopic(m.sc.BaseTopic, m.dev.Node))
+		clear(panopticon.ConfigTopic(m.sc.BaseTopic, m.dev.Node))
 	}
 
 	// 4) Availability last, then graceful disconnect (no LWT republish).
