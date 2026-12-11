@@ -1,5 +1,5 @@
 node: web-vm
-parent: hypervisor
+parent: hv1
 sinks:
   - type: mqtt
     host: broker.example

@@ -216,7 +216,7 @@ type batchFake struct {
 	parts []string
 }
 
-func (b *batchFake) IDs(context.Context) ([]string, error) { return b.ids, nil }
+func (b *batchFake) IDs(context.Context) ([]string, error)   { return b.ids, nil }
 func (b *batchFake) Version(context.Context) (string, error) { return "", errors.New("x") }
 func (b *batchFake) Inspect(_ context.Context, ids []string) ([]byte, error) {
 	want := map[string]bool{}

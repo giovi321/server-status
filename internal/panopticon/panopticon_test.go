@@ -31,7 +31,7 @@ func TestTopics(t *testing.T) {
 }
 
 func TestManifest(t *testing.T) {
-	i := Info{Node: "web-vm", Hostname: "web-vm.example", Kind: "vm", Parent: "hypervisor",
+	i := Info{Node: "web-vm", Hostname: "web-vm.example", Kind: "vm", Parent: "hv1",
 		Address: "192.0.2.10", Tags: []string{"web"}, Doc: "docs/hosts/web-vm.md", Version: "v1.5.0",
 		Interval: time.Minute, Boot: now.Add(-time.Hour), Started: now.Add(-time.Minute),
 		Commands: []string{"refresh", "restart", "update"}}
@@ -42,7 +42,7 @@ func TestManifest(t *testing.T) {
 	m := decode(t, b)
 	want := map[string]any{
 		"v": 1.0, "agent": "server-status", "version": "v1.5.0", "node": "web-vm", "hostname": "web-vm.example",
-		"kind": "vm", "parent": "hypervisor", "address": "192.0.2.10", "tags": []any{"web"},
+		"kind": "vm", "parent": "hv1", "address": "192.0.2.10", "tags": []any{"web"},
 		"doc": "docs/hosts/web-vm.md", "interval": 60.0, "boot": "2026-12-07T09:00:00Z",
 		"started": "2026-12-07T09:59:00Z", "commands": []any{"refresh", "restart", "update"},
 		"at": "2026-12-07T10:00:00Z",

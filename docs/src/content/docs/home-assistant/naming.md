@@ -11,7 +11,7 @@ Names are built to be short, consistent, and stable. Three inputs shape them: th
 - **`friendly_name`** is only the display name of the device in Home Assistant. Change it freely without breaking anything
 
 ```yaml
-node: host1           # -> topics and ids
+node: host1         # -> topics and ids
 friendly_name: Host 1 # -> device label in HA
 ```
 

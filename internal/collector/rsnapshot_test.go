@@ -119,7 +119,7 @@ func TestRsnapshotMetricsIntervalSlugCollision(t *testing.T) {
 func TestRsnapComponent(t *testing.T) {
 	cases := map[string]string{
 		"main":               "rsnapshot-main",
-		"host1":           "rsnapshot-host1",
+		"host1":              "rsnapshot-host1",
 		"backup.example.com": "rsnapshot-backup-example-com",
 		"My Conf":            "rsnapshot-my-conf",
 	}
@@ -247,11 +247,11 @@ func TestReadRsnapLock(t *testing.T) {
 
 func TestRsnapConfName(t *testing.T) {
 	cases := map[string]string{
-		"/etc/rsnapshot.conf":          "main",
-		"/etc/rsnapshot-host1.conf": "host1",
-		"/etc/rsnapshot-offsite.conf":  "offsite",
-		"/opt/backup/rsnapshot.conf":   "main",
-		"/etc/custom.conf":             "custom",
+		"/etc/rsnapshot.conf":         "main",
+		"/etc/rsnapshot-host1.conf":   "host1",
+		"/etc/rsnapshot-offsite.conf": "offsite",
+		"/opt/backup/rsnapshot.conf":  "main",
+		"/etc/custom.conf":            "custom",
 	}
 	for path, want := range cases {
 		if got := rsnapConfName(path); got != want {

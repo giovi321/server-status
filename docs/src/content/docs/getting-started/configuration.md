@@ -31,7 +31,7 @@ Under systemd, the value comes from the environment file the unit loads (`/etc/s
 ## Naming the device
 
 ```yaml
-node: host1           # slug used in topics and entity ids
+node: host1         # slug used in topics and entity ids
 friendly_name: Host 1 # human label shown in Home Assistant
 ```
 

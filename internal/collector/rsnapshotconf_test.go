@@ -30,8 +30,8 @@ const host1Conf = "# /etc/rsnapshot.conf\n" +
 	"backup\t/etc/\tetc/\n" +
 	"backup\t/var/lib/\tvarlib/\n"
 
-// HOST3 /etc/rsnapshot-host1.conf shape: own root/log/lock, sync_first, lazy deletes.
-const host3Host1Conf = "config_version\t1.2\n" +
+// HOST2 /etc/rsnapshot-host1.conf shape: own root/log/lock, sync_first, lazy deletes.
+const host2Host1Conf = "config_version\t1.2\n" +
 	"snapshot_root\t/media/backup/rsnapshot-host1/\n" +
 	"lockfile\t/var/run/rsnapshot-host1.pid\n" +
 	"logfile\t/var/log/rsnapshot-host1.log\n" +
@@ -71,8 +71,8 @@ func TestParseRsnapshotConf(t *testing.T) {
 			},
 		},
 		{
-			name: "host3 host1 conf",
-			in:   host3Host1Conf,
+			name: "host2 host1 conf",
+			in:   host2Host1Conf,
 			want: rsnapConf{
 				SnapshotRoot: "/media/backup/rsnapshot-host1",
 				Lockfile:     "/var/run/rsnapshot-host1.pid",
