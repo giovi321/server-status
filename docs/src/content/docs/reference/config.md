@@ -64,13 +64,13 @@ See [HTTP control API](../../control/http/) for endpoint behavior.
 
 ```yaml
 update:
-  repo: giovi321/server-status-go
+  repo: giovi321/server-status
   check_interval_seconds: 21600
 ```
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `update.repo` | string | `giovi321/server-status-go` | GitHub `owner/name` the self-update pulls its latest release from |
+| `update.repo` | string | `giovi321/server-status` | GitHub `owner/name` the self-update pulls its latest release from |
 | `update.check_interval_seconds` | int | `21600` | How often the agent resolves the latest release to populate the Home Assistant update entity (6 hours). Also a rate-limit budget: GitHub allows 60 unauthenticated API requests per hour per source address, shared by every host behind it |
 
 ## Rsnapshot
@@ -128,7 +128,7 @@ control:
     token: ${CONTROL_TOKEN}
 
 update:
-  repo: giovi321/server-status-go
+  repo: giovi321/server-status
   check_interval_seconds: 21600
 
 rsnapshot:

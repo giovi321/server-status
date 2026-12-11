@@ -3,7 +3,7 @@ import starlight from '@astrojs/starlight';
 
 export default defineConfig({
   site: 'https://giovi321.github.io',
-  base: '/server-status-go',
+  base: '/server-status',
   integrations: [
     starlight({
       title: 'server-status',
@@ -37,11 +37,11 @@ export default defineConfig({
         {
           icon: 'github',
           label: 'GitHub',
-          href: 'https://github.com/giovi321/server-status-go',
+          href: 'https://github.com/giovi321/server-status',
         },
       ],
       editLink: {
-        baseUrl: 'https://github.com/giovi321/server-status-go/edit/main/docs/',
+        baseUrl: 'https://github.com/giovi321/server-status/edit/main/docs/',
       },
       sidebar: [
         { label: 'Home', link: '/' },
@@ -98,11 +98,14 @@ export default defineConfig({
           ],
         },
         {
+          label: 'Related',
+          items: [{ label: 'Panopticon', link: 'https://giovi321.github.io/panopticon/' }],
+        },
+        {
           label: 'Development',
           items: [
             { label: 'Building and testing', link: '/development/building/' },
             { label: 'Releasing', link: '/development/releasing/' },
-            { label: 'Migrating from the Python tool', link: '/development/migration/' },
           ],
         },
       ],

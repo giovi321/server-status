@@ -53,7 +53,7 @@ func TestUpdateDiscovery(t *testing.T) {
 // Home Assistant only offers Install when latest_version differs from
 // installed_version, so both keys have to be present and correct.
 func TestAgentUpdateStateOffersAnUpdate(t *testing.T) {
-	body, err := AgentUpdateState("v1.0.3", "v1.0.4", "https://github.com/giovi321/server-status-go/releases/tag/v1.0.4")
+	body, err := AgentUpdateState("v1.0.3", "v1.0.4", "https://github.com/giovi321/server-status/releases/tag/v1.0.4")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestAgentUpdateStateOffersAnUpdate(t *testing.T) {
 	if obj["installed_version"] != "v1.0.3" || obj["latest_version"] != "v1.0.4" {
 		t.Fatalf("versions: %v", obj)
 	}
-	if obj["release_url"] != "https://github.com/giovi321/server-status-go/releases/tag/v1.0.4" {
+	if obj["release_url"] != "https://github.com/giovi321/server-status/releases/tag/v1.0.4" {
 		t.Fatalf("release_url: %v", obj["release_url"])
 	}
 }

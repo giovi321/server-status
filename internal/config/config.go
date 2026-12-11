@@ -163,7 +163,7 @@ func (c *Config) applyDefaults() {
 		}
 	}
 	if c.Update.Repo == "" {
-		c.Update.Repo = "giovi321/server-status-go"
+		c.Update.Repo = "giovi321/server-status"
 	}
 	if c.Update.CheckIntervalSeconds == 0 {
 		c.Update.CheckIntervalSeconds = 21600

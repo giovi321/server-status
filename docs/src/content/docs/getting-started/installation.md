@@ -20,10 +20,10 @@ server-status only publishes state. Alerting and automation belong in Home Assis
 `scripts/install.sh` does everything: it resolves a binary (downloading one if needed), installs it, writes a starter config, installs the systemd unit, and starts the service. It needs no other file from the repo, so it can run standalone with nothing pre-downloaded:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/giovi321/server-status-go/main/scripts/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/giovi321/server-status/main/scripts/install.sh | sudo bash
 ```
 
-The same script is also attached to every [release](https://github.com/giovi321/server-status-go/releases) as `install.sh`, so `https://github.com/giovi321/server-status-go/releases/latest/download/install.sh` works too.
+The same script is also attached to every [release](https://github.com/giovi321/server-status/releases) as `install.sh`, so `https://github.com/giovi321/server-status/releases/latest/download/install.sh` works too.
 
 It resolves the binary to install in this order:
 
@@ -50,7 +50,7 @@ Any of these can be preset via environment variable to skip that one prompt — 
 Re-running the installer on a host that already has a `config.yaml` never re-prompts by default; it only upgrades the binary and unit. Pass `--reconfigure` to force the prompts again and overwrite `config.yaml` and `server-status.env` (note the `-s --` before the flag, required to pass arguments to a script piped over stdin):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/giovi321/server-status-go/main/scripts/install.sh | sudo bash -s -- --reconfigure
+curl -fsSL https://raw.githubusercontent.com/giovi321/server-status/main/scripts/install.sh | sudo bash -s -- --reconfigure
 ```
 
 It performs these steps:
@@ -66,8 +66,8 @@ It performs these steps:
 ### Building from source instead
 
 ```bash
-git clone https://github.com/giovi321/server-status-go.git
-cd server-status-go
+git clone https://github.com/giovi321/server-status.git
+cd server-status
 go build -o server-status ./cmd/server-status
 sudo ./scripts/install.sh
 ```
@@ -114,7 +114,7 @@ Within one cycle (default 60 seconds) the host appears in Home Assistant as a de
 
 ## Upgrade
 
-Once a release is available, the agent can update itself. Press **Install** on the host's **Agent** update entity in Home Assistant, which flags the update on its own, or send the `update` control command over MQTT (publish `1` to `server-status/<node>/cmd/update`) or HTTP (`POST /command/update`). See [Self-update](../../control/self-update/). To upgrade manually, replace `/opt/server-status/server-status` with the new binary (or re-run `install.sh`) and restart the service.
+Once a release is available, the agent can update itself. Press **Install** on the host's **Agent** update entity in Home Assistant, which flags the update on its own, or send the `update` control command over MQTT (publish `1` to `server-status/<node>/cmd/update`) or HTTP (`POST /command/update`). See [Self-update](../../control/self-update/). From v1.5.2 the default `update.repo` is `giovi321/server-status` (the repository was renamed from `server-status-go`; agents on v1.5.1 or earlier still update through GitHub's redirect). To upgrade manually, replace `/opt/server-status/server-status` with the new binary (or re-run `install.sh`) and restart the service.
 
 ## Uninstall
 

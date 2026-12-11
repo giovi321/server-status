@@ -72,7 +72,7 @@ The self-update flow pulls from a GitHub repository's latest release. The defaul
 
 ```yaml
 update:
-  repo: giovi321/server-status-go
+  repo: giovi321/server-status
   check_interval_seconds: 21600
 ```
 

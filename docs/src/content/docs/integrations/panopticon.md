@@ -3,7 +3,7 @@ title: "Panopticon integration"
 description: "The opt-in agent contract between server-status and the Panopticon monitoring core"
 ---
 
-server-status is a Home Assistant agent first. It can also act as the agent of [Panopticon](https://github.com/giovi321/panopticon), a self-hosted monitoring core that reads the same MQTT topics directly, the way a Wazuh agent reports to its manager. Panopticon's repository is private; this page is the agent's half of the contract, and Panopticon documents its half in `docs/PLAN.md` (A3, "server-status-go agent contract") and `docs/API.md`.
+server-status is a Home Assistant agent first. It can also act as the agent of [Panopticon](https://github.com/giovi321/panopticon), a self-hosted monitoring core that reads the same MQTT topics directly, the way a Wazuh agent reports to its manager. This page is the agent's half of the contract, and Panopticon documents its half in `docs/PLAN.md` (A3, "server-status agent contract") and `docs/API.md`.
 
 Everything on this page is off by default. Without a `panopticon` section in the config the agent publishes exactly what it published before, and Home Assistant never reads any of these topics.
 
@@ -267,3 +267,15 @@ Metrics whose detail does not fit a state publish it on their `attributes` topic
 ## Clean uninstall
 
 With the integration on, `--purge` also clears the retained manifest, maintenance, containers and storage topics. See [Clean uninstall](../../reliability/purge/).
+
+## Panopticon
+
+<div style="text-align: center;">
+<table>
+  <tr>
+    <td align="center"><a href="https://github.com/giovi321/panopticon"><img src="https://img.shields.io/badge/Panopticon-1f2937?style=for-the-badge&amp;logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IlBhbm9wdGljb24iPjxwYXRoIGZpbGw9IiNmY2NhMjEiIGZpbGwtcnVsZT0iZXZlbm9kZCIgZD0iTTE2LjU2IDE1OC41NyBMMTI4IDk0LjIzIEwyMzkuNDQgMTU4LjU3IEwxMjggMjIyLjkxIFogTTYwLjY3IDE1OC41NyBMMTI4IDE5Ny40NCBMMTk1LjMzIDE1OC41NyBMMTI4IDExOS43IFogTTExMC4wMSAxNTguNTcgTDEyOCAxNDAuNTggTDE0NS45OSAxNTguNTcgTDEyOCAxNzYuNTcgWiBNMTM5LjAzIDc0Ljg4IEwxMzkuMDMgMzMuMDkgTDExNi45NyAzMy4wOSBMMTE2Ljk3IDc0Ljg4IFogTTYzLjIyIDEwOC40NCBMMjcuMDMgODcuNTQgTDE2IDEwNi42NCBMNTIuMTkgMTI3LjU0IFogTTIwMy44MSAxMjcuNTQgTDI0MCAxMDYuNjQgTDIyOC45NyA4Ny41NCBMMTkyLjc4IDEwOC40NCBaIi8%2BPC9zdmc%2B" alt="Panopticon"></a><br><sub>The monitoring core it feeds</sub></td>
+  </tr>
+</table>
+</div>
+
+[Panopticon](https://github.com/giovi321/panopticon) is the monitoring core this agent feeds. Its documentation is at [giovi321.github.io/panopticon](https://giovi321.github.io/panopticon/).
