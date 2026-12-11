@@ -8,7 +8,7 @@ import (
 
 func TestSanitize(t *testing.T) {
 	cases := map[string]string{
-		"Host1":      "host1",
+		"Host1":         "host1",
 		"host.lan":      "host-lan",
 		"weird__Name!!": "weird-name",
 		"--edges--":     "edges",

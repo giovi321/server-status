@@ -1,4 +1,4 @@
-node: host3
+node: host2
 sinks:
   - type: mqtt
     host: 192.0.2.10

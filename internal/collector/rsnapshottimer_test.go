@@ -57,10 +57,10 @@ func TestExecStartConf(t *testing.T) {
 
 func TestInstanceName(t *testing.T) {
 	cases := map[string]string{
-		"rsnapshot@hoursago.service":       "hoursago",
+		"rsnapshot@hoursago.service":    "hoursago",
 		"rsnapshot-host1@daily.service": "daily",
-		"rsnapshot-stale.service":          "",
-		"rsnapshot@monthsago":              "monthsago",
+		"rsnapshot-stale.service":       "",
+		"rsnapshot@monthsago":           "monthsago",
 	}
 	for in, want := range cases {
 		if got := instanceName(in); got != want {
@@ -80,7 +80,7 @@ func TestOnCalendarMaxGap(t *testing.T) {
 		{"*-*-* 05:20:00", 24 * time.Hour, true},      // daysago
 		{"Mon *-*-* 05:10:00", 168 * time.Hour, true}, // weeksago
 		{"*-*-01 05:00:00", 744 * time.Hour, true},    // monthsago
-		{"*-*-* 00/4:00:00", 4 * time.Hour, true},     // Host3 main hoursago
+		{"*-*-* 00/4:00:00", 4 * time.Hour, true},     // Host2 main hoursago
 		{"*-*-* 02:50:00", 24 * time.Hour, true},      // archive daily
 		{"*-*-* 00/2:30:00", 2 * time.Hour, true},     // stale check
 		// shorthands

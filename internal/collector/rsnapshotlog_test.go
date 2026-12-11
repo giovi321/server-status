@@ -121,14 +121,14 @@ func TestClassifyRsnapshotLogErrorOverridesBanner(t *testing.T) {
 	}
 }
 
-// The shared HOST3 log after the 2026-10-31 split: groups a, b and c write
+// The shared HOST2 log after the 2026-10-31 split: groups a, b and c write
 // one file with ISO banner timestamps. c fails, then a succeeds.
 const rsnapLogShared = `[2026-10-31T02:05:00] /usr/bin/rsnapshot -c /etc/rsnapshot-b.conf daysago: started
 [2026-10-31T02:05:00] echo 1500001 > /var/run/rsnapshot-b.pid
 [2026-10-31T02:05:40] /usr/bin/rsnapshot -c /etc/rsnapshot-b.conf daysago: completed successfully
 [2026-10-31T02:10:00] /usr/bin/rsnapshot -c /etc/rsnapshot-c.conf daysago: started
 [2026-10-31T02:10:00] echo 1500002 > /var/run/rsnapshot-c.pid
-[2026-10-31T02:11:30] ERROR: /usr/bin/rsync returned 23 while processing /media/storage1/backup/HOST1PC_home/
+[2026-10-31T02:11:30] ERROR: /usr/bin/rsync returned 23 while processing /media/storage1/backup/host1_home/
 [2026-10-31T02:12:00] /usr/bin/rsnapshot -c /etc/rsnapshot-c.conf daysago: completed, but with some errors
 [2026-10-31T04:00:17] /usr/bin/rsnapshot -c /etc/rsnapshot-a.conf hoursago: started
 [2026-10-31T04:00:17] echo 1641657 > /var/run/rsnapshot-a.pid

@@ -25,7 +25,7 @@ The last two existed before the integration and work for every agent; Panopticon
 
 ```yaml
 node: web-vm
-parent: hypervisor          # the host this one runs on (also Home Assistant's via_device)
+parent: hv1          # the host this one runs on (also Home Assistant's via_device)
 sinks:
   - type: mqtt
     host: broker.example
@@ -71,7 +71,7 @@ Published retained on every broker (re)connect.
   "node": "web-vm",
   "hostname": "web-vm",
   "kind": "vm",
-  "parent": "hypervisor",
+  "parent": "hv1",
   "address": "192.0.2.10",
   "tags": ["web", "edge"],
   "doc": "docs/hosts/web-vm.md",
