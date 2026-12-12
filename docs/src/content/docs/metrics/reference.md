@@ -107,7 +107,7 @@ Each physical disk is a sub-device. A metric appears only when the value is pres
 
 ### Self-test result
 
-The self-test entities report the newest entry of the drive's self-test log (ATA `ata_smart_self_test_log`, NVMe `nvme_self_test_log`). The agent only reads the log. It never starts a test.
+The self-test entities report the newest entry of the drive's self-test log (ATA `ata_smart_self_test_log`, NVMe `nvme_self_test_log`). The collector only reads the log. Tests are started only by the scheduled runner, when `smart_tests` is enabled (see [SMART self-tests](../smart-tests/)); the sensors show a scheduled test like any other.
 
 - `passed`: the newest test completed without error
 - `failed`: the newest test ended with a read, electrical, servo, handling or unknown failure, or (NVMe) with failed segments

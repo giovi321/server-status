@@ -5,6 +5,7 @@ package control
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sync"
@@ -87,7 +88,14 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "commands disabled", http.StatusServiceUnavailable)
 			return
 		}
-		res := d.Run(r.Context(), r.PathValue("name"))
+		// One byte more than the limit, so a handler that takes a payload can
+		// tell a payload that is too long from one that fits.
+		body, err := io.ReadAll(io.LimitReader(r.Body, command.MaxPayloadBytes+1))
+		if err != nil {
+			http.Error(w, "cannot read the request body", http.StatusBadRequest)
+			return
+		}
+		res := d.Run(r.Context(), r.PathValue("name"), body)
 		w.Header().Set("Content-Type", "application/json")
 		if !res.OK {
 			w.WriteHeader(http.StatusBadRequest)

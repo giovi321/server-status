@@ -1,0 +1,12 @@
+{"v":1,"at":"2026-12-01T00:00:00Z","complete":true,"devices":[
+{"id":"sda","type":"disk","model":"Model A","serial":"ABC123","component":"disk-abc123"},
+{"id":"sda1","type":"part","parents":["sda"]},
+{"id":"sda2","type":"part","parents":["sda"]},
+{"id":"sdb","type":"disk","model":"Model A","serial":"DEF456","component":"disk-def456"},
+{"id":"sdb1","type":"part","parents":["sdb"]},
+{"id":"sdc","type":"disk","model":"Model A","serial":"GHI789","component":"disk-ghi789"},
+{"id":"sdc1","type":"part","parents":["sdc"]},
+{"id":"sdd","type":"disk","model":"Model B","serial":"JKL012","component":"disk-jkl012"},
+{"id":"md0","type":"raid1","parents":["sda1","sdb1"],"md":{"level":"raid1","state":"active","degraded":false,"members":[{"id":"sda1","slot":0,"role":"active"},{"id":"sdb1","slot":1,"role":"active"}]}},
+{"id":"md1","type":"raid1","parents":["sda2","sdc1"],"md":{"level":"raid1","state":"active","degraded":false,"members":[{"id":"sda2","slot":0,"role":"active"},{"id":"sdc1","slot":1,"role":"active"}]}}
+]}

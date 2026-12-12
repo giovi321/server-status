@@ -1,0 +1,6 @@
+{"v":1,"at":"2026-12-01T00:00:00Z","complete":true,"devices":[
+{"id":"sda","type":"disk","model":"Model A","serial":"ABC123","wwn":"0x5000000000000001","component":"disk-abc123"},
+{"id":"sdb","type":"disk","model":"Model A","serial":"DEF456","wwn":"0x5000000000000002","component":"disk-def456"},
+{"id":"sdc","type":"disk","model":"Model B","serial":"GHI789","wwn":"0x5000000000000003","component":"disk-ghi789"},
+{"id":"md0","type":"raid1","parents":["sda","sdb"],"md":{"level":"raid1","state":"active","degraded":false,"members":[{"id":"sda","slot":0,"role":"active"},{"id":"sdb","slot":1,"role":"active"}]}}
+]}

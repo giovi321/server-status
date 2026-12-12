@@ -1,0 +1,47 @@
+{
+  "v": 1,
+  "run": "2026-12-15T01:00:00Z",
+  "component": "disk-abc123",
+  "device": "sda",
+  "serial": "ABC123",
+  "model": "EXAMPLE HDD 12TB",
+  "groups": ["md0"],
+  "type": "long",
+  "started": "2026-12-15T01:00:30Z",
+  "ended": "2026-12-15T19:42:10Z",
+  "result": "passed",
+  "detail": "Completed without error",
+  "lba_first_error": null,
+  "power_on_hours": 41230,
+  "retries": 0,
+  "smartctl": {
+    "device": {"name": "/dev/sda", "info_name": "/dev/sda [SAT]", "type": "sat", "protocol": "ATA"},
+    "model_name": "EXAMPLE HDD 12TB",
+    "serial_number": "ABC123",
+    "firmware_version": "FW01",
+    "user_capacity": {"blocks": 23437770752, "bytes": 12000138625024},
+    "rotation_rate": 7200,
+    "smart_status": {"passed": true},
+    "temperature": {"current": 34},
+    "power_on_time": {"hours": 41230},
+    "power_cycle_count": 120,
+    "ata_smart_attributes": {"revision": 16, "table": [
+      {"id": 5, "name": "Reallocated_Sector_Ct", "value": 100, "worst": 100, "thresh": 10, "raw": {"value": 0, "string": "0"}},
+      {"id": 9, "name": "Power_On_Hours", "value": 52, "worst": 52, "thresh": 0, "raw": {"value": 41230, "string": "41230"}}
+    ]},
+    "ata_smart_data": {
+      "self_test": {"status": {"value": 0, "string": "completed without error", "passed": true}, "polling_minutes": {"short": 2, "extended": 1200}}
+    },
+    "ata_smart_self_test_log": {"standard": {"revision": 1, "count": 1, "table": [
+      {"type": {"value": 2, "string": "Extended offline"}, "status": {"value": 0, "string": "Completed without error", "passed": true}, "lifetime_hours": 41230}
+    ]}},
+    "ata_smart_error_log": {"summary": {"revision": 1, "count": 0}},
+    "smartctl": {"exit_status": 0}
+  },
+  "arrays": [
+    {"name": "md0", "level": "raid1", "state": "clean", "sync_action": "idle",
+     "members": [{"device": "sda", "serial": "ABC123", "role": "active"},
+                 {"device": "sdb", "serial": "DEF456", "role": "active"}]}
+  ],
+  "at": "2026-12-15T19:42:10Z"
+}

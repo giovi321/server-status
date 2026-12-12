@@ -15,6 +15,7 @@ The agent is built to run unattended. Under systemd it uses a `Type=notify` unit
 | `WatchdogSec` | `180` | systemd restarts the agent if it stops pinging for 180s |
 | `User` | `root` | Needed for raw disk access (`smartctl`), `systemctl restart`, the docker socket, and hwmon |
 | `EnvironmentFile` | `-/etc/server-status/server-status.env` | Loads `MQTT_PASSWORD` and similar. Leading `-` means a missing file is not fatal |
+| `StateDirectory` | `server-status` | systemd creates `/var/lib/server-status`, the default `state_dir`, where the SMART self-test run state and unpublished results are kept |
 | `ExecStart` | `.../server-status -c /etc/server-status/config.yaml` | Runs at the default 60s interval |
 | `Restart` | `always` | Restart on any exit |
 | `RestartSec` | `15s` | Backoff between restarts |

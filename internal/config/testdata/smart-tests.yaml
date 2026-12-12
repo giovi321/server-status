@@ -1,0 +1,16 @@
+node: host1
+state_dir: /var/lib/host1-state
+smart_tests:
+  enabled: true
+  type: short
+  schedule:
+    every: weekly
+    day: wed
+    window: "22:00-02:30"
+  disks: arrays
+  arrays: [md0, tank]
+  exclude: [ABC123, DEF456]
+  max_parallel: 2
+  stagger: 45s
+  poll_interval: 5m
+  run_limit: 3d

@@ -144,3 +144,39 @@ func TestValidKind(t *testing.T) {
 		t.Fatal("accepted an unknown kind")
 	}
 }
+
+func TestSmartTopics(t *testing.T) {
+	if got := SmartResultTopic("server-status", "host1", "disk-abc123"); got != "server-status/host1/panopticon/smart/result/disk-abc123" {
+		t.Fatalf("result topic %q", got)
+	}
+	if got := SmartEventTopic("server-status", "host1"); got != "server-status/host1/panopticon/smart/event" {
+		t.Fatalf("event topic %q", got)
+	}
+	if got := SmartStateTopic("server-status", "host1"); got != "server-status/host1/panopticon/smart/state" {
+		t.Fatalf("state topic %q", got)
+	}
+}
+
+func TestManifestFeatureOnlyWhenEnabled(t *testing.T) {
+	features := func(enabled bool) any {
+		fs := WithSmartTests([]string{"config", "storage"}, enabled)
+		b, err := Info{Node: "host1", Kind: "host", Version: "dev", Interval: time.Minute, Started: now, Features: fs}.Manifest(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decode(t, b)["features"]
+	}
+	if got := features(false); !reflect.DeepEqual(got, []any{"config", "storage"}) {
+		t.Fatalf("disabled: features %v", got)
+	}
+	if got := features(true); !reflect.DeepEqual(got, []any{"config", "storage", "smart-tests"}) {
+		t.Fatalf("enabled: features %v", got)
+	}
+	// The manifest carries no smart_tests object: the schedule goes through
+	// the config topic.
+	b, _ := Info{Node: "host1", Kind: "host", Version: "dev", Interval: time.Minute, Started: now,
+		Features: WithSmartTests(nil, true)}.Manifest(now)
+	if _, ok := decode(t, b)["smart_tests"]; ok {
+		t.Fatalf("manifest has a smart_tests object: %s", b)
+	}
+}

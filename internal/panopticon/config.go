@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/url"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -75,6 +77,43 @@ type PublishedPanopticon struct {
 	ContainerLabels []string `json:"container_labels,omitempty"`
 }
 
+// PublishedSmartTests mirrors config.SmartTestsConfig. Durations are text
+// such as 30s, 10m or 7d.
+type PublishedSmartTests struct {
+	Enabled      bool                   `json:"enabled"`
+	Type         string                 `json:"type"`
+	Schedule     PublishedSmartSchedule `json:"schedule"`
+	Disks        string                 `json:"disks"`
+	Arrays       []string               `json:"arrays,omitempty"`
+	Exclude      []string               `json:"exclude,omitempty"`
+	MaxParallel  int                    `json:"max_parallel"`
+	Stagger      string                 `json:"stagger"`
+	PollInterval string                 `json:"poll_interval"`
+	RunLimit     string                 `json:"run_limit"`
+}
+
+// PublishedSmartSchedule mirrors config.SmartSchedule.
+type PublishedSmartSchedule struct {
+	Every  string `json:"every"`
+	Day    string `json:"day"`
+	Window string `json:"window"`
+}
+
+// durationText renders a duration with whole days as Nd, the form the config accepts.
+func durationText(d time.Duration) string {
+	if d > 0 && d%(24*time.Hour) == 0 {
+		return strconv.Itoa(int(d/(24*time.Hour))) + "d"
+	}
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
+}
+
 // PublishedConfig is the allowlisted view of config.Config. It is built field
 // by field in BuildPublished; nothing is copied by reflection, so a new config
 // field stays private until it is added here on purpose.
@@ -90,6 +129,8 @@ type PublishedConfig struct {
 	Update          PublishedUpdate     `json:"update"`
 	Rsnapshot       PublishedRsnapshot  `json:"rsnapshot"`
 	Panopticon      PublishedPanopticon `json:"panopticon"`
+	SmartTests      PublishedSmartTests `json:"smart_tests"`
+	StateDir        string              `json:"state_dir"`
 }
 
 // cleanURL keeps only scheme, host and port. User info, path, query and
@@ -121,6 +162,14 @@ func BuildPublished(c config.Config) PublishedConfig {
 		Panopticon: PublishedPanopticon{
 			Enabled: c.Panopticon.Enabled, Kind: c.Panopticon.Kind, Address: c.Panopticon.Address,
 			Tags: c.Panopticon.Tags, Doc: c.Panopticon.Doc, ContainerLabels: c.Panopticon.ContainerLabels},
+		SmartTests: PublishedSmartTests{
+			Enabled: c.SmartTests.Enabled, Type: c.SmartTests.Type,
+			Schedule: PublishedSmartSchedule{Every: c.SmartTests.Schedule.Every,
+				Day: c.SmartTests.Schedule.Day, Window: c.SmartTests.Schedule.Window},
+			Disks: c.SmartTests.Disks, Arrays: c.SmartTests.Arrays, Exclude: c.SmartTests.Exclude,
+			MaxParallel: c.SmartTests.MaxParallel, Stagger: durationText(c.SmartTests.Stagger),
+			PollInterval: durationText(c.SmartTests.PollInterval), RunLimit: durationText(c.SmartTests.RunLimit)},
+		StateDir: c.StateDir,
 	}
 	if len(c.Disks) > 0 {
 		p.Disks = make(map[string]string, len(c.Disks))
