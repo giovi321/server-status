@@ -1,0 +1,11 @@
+{
+  "model_name": "EXAMPLE HDD",
+  "serial_number": "S1",
+  "power_on_time": {"hours": 1005},
+  "ata_smart_data": {"self_test": {
+    "status": {"value": 25, "string": "aborted by host"},
+    "polling_minutes": {"short": 2, "extended": 600}}},
+  "ata_smart_self_test_log": {"standard": {"revision": 1, "count": 1, "table": [
+    {"type": {"value": 2, "string": "Extended offline"}, "status": {"value": 25, "string": "Aborted by host", "passed": false}, "lifetime_hours": 1005}
+  ]}}
+}
