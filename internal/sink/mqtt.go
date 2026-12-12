@@ -201,11 +201,11 @@ func (m *MQTT) Connect() error {
 				m.maintenance(msg.Payload())
 			})
 		}
-		if m.smartConnect != nil {
-			m.smartConnect()
-		}
 		if m.disp != nil {
 			c.Subscribe(m.sc.BaseTopic+"/"+m.dev.Node+"/cmd/+", byte(m.sc.QoS), m.onCommand)
+		}
+		if m.smartConnect != nil {
+			m.smartConnect()
 		}
 	})
 

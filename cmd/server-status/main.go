@@ -110,7 +110,7 @@ func main() {
 	assetName := fmt.Sprintf("server-status-linux-%s", runtime.GOARCH)
 	checker := update.NewChecker("https://api.github.com", cfg.Update.Repo, assetName,
 		time.Duration(cfg.Update.CheckIntervalSeconds)*time.Second)
-	disp.Register("update", func(ctx context.Context) command.Result {
+	disp.Register("update", command.Exclusive("update already in progress", func(ctx context.Context) command.Result {
 		// Force a lookup: pressing Install must act on the release that exists
 		// now, not on a cached answer up to check_interval_seconds old.
 		rel, err := checker.Refresh(ctx)
@@ -129,7 +129,7 @@ func main() {
 		}
 		go command.RestartHandler("server-status")(context.Background())
 		return command.Result{OK: true, Message: "updated to " + rel.Version + ", restarting"}
-	})
+	}))
 
 	// The Panopticon agent contract (off unless configured): what the agent
 	// says about itself in the retained manifest and the lifecycle events.
@@ -407,7 +407,12 @@ func main() {
 	}
 
 	if smartPub != nil {
-		go runSmartTests(ctx, smartPub, smarttest.TickInterval(cfg.SmartTests))
+		var hold func(context.Context)
+		if panoOn && smartMaint != nil {
+			seen := smartMaint.Seen()
+			hold = func(ctx context.Context) { awaitMaintenance(ctx, seen, maintenanceGrace) }
+		}
+		go runSmartTests(ctx, smartPub, smarttest.TickInterval(cfg.SmartTests), hold)
 	}
 
 	// Resolve the latest release off the cycle, so a slow GitHub response can
@@ -600,12 +605,40 @@ func newSmartTests(cfg config.Config, sm *collector.Smart, out *smartTransport, 
 	return pub, maint
 }
 
+// smartStepper is what the loop drives: the publisher.
+type smartStepper interface {
+	Tick(now time.Time)
+	Wake() <-chan struct{}
+}
+
+// maintenanceGrace is how long the first step waits for the retained
+// maintenance message. A node without a maintenance request has none to send.
+const maintenanceGrace = 5 * time.Second
+
+// awaitMaintenance returns when the maintenance message has arrived, the grace
+// has passed or ctx ended, so no disk starts before the state is known.
+func awaitMaintenance(ctx context.Context, seen <-chan struct{}, grace time.Duration) {
+	t := time.NewTimer(grace)
+	defer t.Stop()
+	select {
+	case <-seen:
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
 // runSmartTests steps the SMART self-test runner until ctx ends. A panic in a
 // step is recovered and the next tick carries on.
-func runSmartTests(ctx context.Context, pub *smarttest.Publisher, every time.Duration) {
+func runSmartTests(ctx context.Context, pub smartStepper, every time.Duration, hold func(context.Context)) {
 	step := func() {
 		defer recoverCycle("smart-tests")
 		pub.Tick(time.Now())
+	}
+	if hold != nil {
+		hold(ctx)
+		if ctx.Err() != nil {
+			return
+		}
 	}
 	step()
 	ticker := time.NewTicker(every)

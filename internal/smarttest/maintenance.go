@@ -21,6 +21,19 @@ type MaintenanceState struct {
 	mu    sync.Mutex
 	on    bool
 	until time.Time
+	seen  chan struct{}
+	done  bool
+}
+
+// Seen returns a channel that is closed once the first message of the
+// maintenance topic has arrived, whatever it says.
+func (m *MaintenanceState) Seen() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.seen == nil {
+		m.seen = make(chan struct{})
+	}
+	return m.seen
 }
 
 // Set reads the payload of the maintenance topic. An empty payload (the
@@ -29,6 +42,13 @@ type MaintenanceState struct {
 func (m *MaintenanceState) Set(payload []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.seen == nil {
+		m.seen = make(chan struct{})
+	}
+	if !m.done {
+		m.done = true
+		close(m.seen)
+	}
 	if len(bytes.TrimSpace(payload)) == 0 {
 		m.on = false
 		return

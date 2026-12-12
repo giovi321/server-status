@@ -1304,3 +1304,39 @@ func TestResultDroppedOverCapIsReported(t *testing.T) {
 		t.Fatalf("unpublished %+v", left)
 	}
 }
+
+func TestConnectedDoesNotWaitForATick(t *testing.T) {
+	ph := newPubHarness(t, nil)
+	// A Tick holds the publisher for a whole Step.
+	ph.pub.mu.Lock()
+	done := make(chan struct{})
+	go func() { ph.pub.Connected(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		ph.pub.mu.Unlock()
+		t.Fatal("Connected waited for the running Tick")
+	}
+	ph.pub.mu.Unlock()
+	select {
+	case <-ph.pub.Wake():
+	default:
+		t.Fatal("Connected did not wake the loop")
+	}
+}
+
+func TestMaintenanceSeenAfterTheFirstMessage(t *testing.T) {
+	m := &MaintenanceState{}
+	select {
+	case <-m.Seen():
+		t.Fatal("seen before any message")
+	default:
+	}
+	m.Set([]byte("not json"))
+	select {
+	case <-m.Seen():
+	default:
+		t.Fatal("not seen after a message")
+	}
+	m.Set(nil) // again: no panic on a second close
+}

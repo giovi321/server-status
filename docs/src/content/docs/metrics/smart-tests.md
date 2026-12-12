@@ -134,7 +134,7 @@ At most 4 unpublished results are kept per disk. Past that, the oldest `passed` 
 
 ### Runner failures
 
-A failure that is not the drive's, such as smartctl missing, a topology read error, an unwritable state file or a JSON parse error, publishes a `runner_error` event, sets `last_error` in the state topic, writes a line to syslog at `daemon.err` and gives the disk the result `error`. A repeated identical failure is reported once, until a different one or a clean run clears it. The agent does not exit on a runner failure, and a panic in the runner is recovered and reported the same way.
+A failure that is not the drive's, such as smartctl missing, a topology read error, an unwritable state file or a JSON parse error, publishes a `runner_error` event, sets `last_error` in the state topic, writes a line to syslog at `daemon.err` and gives the disk the result `error` when its start or report fails. A repeated identical failure is reported once, until a different one or a clean run clears it. The agent does not exit on a runner failure, and a panic in the runner is recovered and reported the same way.
 
 ## Disk time
 

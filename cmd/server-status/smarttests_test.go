@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,5 +143,68 @@ func TestStatusMissingCorruptAndPresent(t *testing.T) {
 	out.Reset()
 	if err := writeSmartStatus(&out, dir); err != nil || !strings.Contains(out.String(), `"last_error": "example failure"`) {
 		t.Fatalf("present: %v, %q", err, out.String())
+	}
+}
+
+type fakeStepper struct {
+	ticks chan time.Time
+	wake  chan struct{}
+}
+
+func (f *fakeStepper) Tick(now time.Time)    { f.ticks <- now }
+func (f *fakeStepper) Wake() <-chan struct{} { return f.wake }
+
+func TestFirstStepWaitsForTheMaintenanceHold(t *testing.T) {
+	st := &fakeStepper{ticks: make(chan time.Time, 8), wake: make(chan struct{}, 1)}
+	hold := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go runSmartTests(ctx, st, time.Hour, func(ctx context.Context) {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+		}
+	})
+	select {
+	case <-st.ticks:
+		t.Fatal("a step ran before the maintenance state was known")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(hold)
+	select {
+	case <-st.ticks:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no step after the hold ended")
+	}
+}
+
+func TestAwaitMaintenance(t *testing.T) {
+	seen := make(chan struct{})
+	done := make(chan struct{})
+	go func() { awaitMaintenance(context.Background(), seen, time.Hour); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("returned before the message or the grace")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(seen)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("did not return on the message")
+	}
+	// Grace elapses without a message.
+	start := time.Now()
+	awaitMaintenance(context.Background(), make(chan struct{}), 50*time.Millisecond)
+	if time.Since(start) < 40*time.Millisecond {
+		t.Fatal("grace not waited")
+	}
+	// Context end returns at once.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start = time.Now()
+	awaitMaintenance(ctx, make(chan struct{}), time.Hour)
+	if time.Since(start) > time.Second {
+		t.Fatal("did not return on context end")
 	}
 }

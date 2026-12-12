@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"sort"
 	"sync"
+	"sync/atomic"
 )
 
 // Result is the uniform outcome of a command.
@@ -81,5 +82,19 @@ func RestartHandler(service string) Handler {
 			return Result{OK: false, Message: fmt.Sprintf("restart failed: %v: %s", err, out)}
 		}
 		return Result{OK: true, Message: "restarting"}
+	}
+}
+
+// Exclusive wraps a handler so that only one run is active at a time. A run
+// that starts while another is active is refused at once with busy as its
+// message.
+func Exclusive(busy string, h Handler) Handler {
+	var running atomic.Bool
+	return func(ctx context.Context) Result {
+		if !running.CompareAndSwap(false, true) {
+			return Result{OK: false, Message: busy}
+		}
+		defer running.Store(false)
+		return h(ctx)
 	}
 }

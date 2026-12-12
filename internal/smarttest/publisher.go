@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/giovi321/server-status/internal/config"
@@ -58,7 +59,7 @@ type Publisher struct {
 
 	mu        sync.Mutex
 	wake      chan struct{}
-	resync    bool
+	resync    atomic.Bool       // set by Connected without the lock: a Tick holds mu for a whole Step
 	lastState []byte            // state payload as last published, without its timestamp
 	bodies    map[string][]byte // result payloads not published yet, by resultKey
 	pubErr    string            // a publisher failure, shown as last_error until a clean run ends
@@ -77,9 +78,7 @@ func (p *Publisher) Wake() <-chan struct{} { return p.wake }
 // Connected tells the publisher the broker connection is up. It returns at
 // once; the next Tick republishes the state and sends kept results.
 func (p *Publisher) Connected() {
-	p.mu.Lock()
-	p.resync = true
-	p.mu.Unlock()
+	p.resync.Store(true)
 	select {
 	case p.wake <- struct{}{}:
 	default:
@@ -120,8 +119,8 @@ func (p *Publisher) Tick(now time.Time) {
 			p.fault(now, "panic", "", fmt.Errorf("panic: %v", x))
 		}
 	}()
-	if p.resync {
-		p.resync, p.lastState = false, nil
+	if p.resync.Swap(false) {
+		p.lastState = nil
 	}
 	for _, ev := range p.Runner.Step(now) {
 		switch {
