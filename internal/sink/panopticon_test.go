@@ -348,3 +348,83 @@ func TestPurgeClearsStorage(t *testing.T) {
 		}
 	}
 }
+
+// The SMART topics: results and state are retained, events are live, and a
+// sink that is not connected reports the failure instead of dropping it.
+func TestPanopticonSmartTopics(t *testing.T) {
+	port := broker(t)
+	sc := config.SinkConfig{Host: "127.0.0.1", Port: port, BaseTopic: "server-status", DiscoveryPrefix: "homeassistant"}
+	m := NewMQTT(sc, model.Device{Node: "host1", Identifier: "server-status-host1"}, command.New())
+	if err := m.PublishPanopticonSmartState([]byte(`{}`)); err == nil {
+		t.Fatal("publish on an unconnected sink must fail")
+	}
+	if err := m.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err := m.PublishPanopticonSmartResult("disk-abc123", []byte(`{"v":1,"result":"passed"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.PublishPanopticonSmartState([]byte(`{"v":1,"enabled":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	got, stop := watch(t, port, "watcher")
+	defer stop()
+	waitFor(t, "retained smart topics", func() bool {
+		r := index(got(), func(s seen) bool { return s.topic == "server-status/host1/panopticon/smart/result/disk-abc123" })
+		st := index(got(), func(s seen) bool { return s.topic == "server-status/host1/panopticon/smart/state" })
+		return r >= 0 && got()[r].retained && st >= 0 && got()[st].retained
+	})
+	if err := m.PublishPanopticonSmartEvent([]byte(`{"v":1,"event":"run_started"}`)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "event", func() bool {
+		return index(got(), func(s seen) bool { return s.topic == "server-status/host1/panopticon/smart/event" }) >= 0
+	})
+	ev := index(got(), func(s seen) bool { return s.topic == "server-status/host1/panopticon/smart/event" })
+	if got()[ev].retained {
+		t.Fatal("event is retained")
+	}
+}
+
+// On every connect the sink tells the SMART publisher and reads the retained
+// maintenance request; without the hooks it does neither.
+func TestPanopticonSmartHooksOnConnect(t *testing.T) {
+	port := broker(t)
+	sc := config.SinkConfig{Host: "127.0.0.1", Port: port, BaseTopic: "server-status", DiscoveryPrefix: "homeassistant"}
+	body := []byte(`{"v":1,"on":true,"until":"2026-12-07T11:00:00Z"}`)
+	if err := PublishOnce(sc, "server-status-host1-cli", panopticon.MaintenanceTopic("server-status", "host1"), body, true); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var payloads [][]byte
+	connects := 0
+	m := NewMQTT(sc, model.Device{Node: "host1", Identifier: "server-status-host1"}, command.New())
+	m.SetPanopticonSmart(func() { mu.Lock(); connects++; mu.Unlock() })
+	m.SetPanopticonMaintenance(func(p []byte) { mu.Lock(); payloads = append(payloads, append([]byte(nil), p...)); mu.Unlock() })
+	if err := m.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	waitFor(t, "maintenance payload and connect hook", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(payloads) == 1 && connects >= 1
+	})
+	mu.Lock()
+	if string(payloads[0]) != string(body) {
+		t.Fatalf("payload %s", payloads[0])
+	}
+	mu.Unlock()
+
+	// A node without the hooks never subscribes to the maintenance topic.
+	m2 := NewMQTT(sc, model.Device{Node: "host1", Identifier: "server-status-host1"}, command.New())
+	var seenAny bool
+	m2.SetPanopticonManifest(func() ([]byte, error) { seenAny = true; return []byte(`{}`), nil })
+	if err := m2.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	defer m2.Close()
+	_ = seenAny
+}

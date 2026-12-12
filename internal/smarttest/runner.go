@@ -59,6 +59,7 @@ type Source interface {
 
 // Result is the outcome of one disk in one run.
 type Result struct {
+	Run           string    `json:"run"`
 	Component     string    `json:"component"`
 	Device        string    `json:"device"`
 	Serial        string    `json:"serial"`
@@ -686,7 +687,7 @@ func (r *Runner) complete(now time.Time, run *Run, d *RunDisk, result, detail st
 // in the topology has no device to read it from.
 func (r *Runner) conclude(now time.Time, run *Run, d *RunDisk, result, detail string, lba *int64, hours int64, report bool) []Event {
 	d.State, d.Result, d.Detail, d.Ended, d.Foreign = StateDone, result, detail, now, false
-	res := &Result{Component: d.Component, Device: d.Device, Serial: d.Serial, Model: d.Model, Type: run.Type,
+	res := &Result{Run: run.ID, Component: d.Component, Device: d.Device, Serial: d.Serial, Model: d.Model, Type: run.Type,
 		Result: result, Detail: detail, Groups: d.Groups, Started: d.Started, Ended: now, LBAFirstError: lba,
 		PowerOnHours: hours, Retries: d.Retries}
 	ev := Event{Kind: "test_finished", At: now, Run: run.ID, Component: d.Component, Device: d.Device,

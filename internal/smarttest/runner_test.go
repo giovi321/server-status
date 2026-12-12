@@ -99,6 +99,8 @@ type fakeCtl struct {
 	calls  []string
 	polled []string // kernel names Status was called for
 	panics bool
+	// reportJSON, when set, is what Report returns.
+	reportJSON json.RawMessage
 }
 
 func (c *fakeCtl) drive(dev string) *fakeDrive {
@@ -144,6 +146,9 @@ func (c *fakeCtl) Abort(dev, _ string) error {
 
 func (c *fakeCtl) Report(dev, _ string) (json.RawMessage, error) {
 	c.calls = append(c.calls, "report "+dev)
+	if c.reportJSON != nil {
+		return c.reportJSON, nil
+	}
 	return json.RawMessage(`{"serial_number":"` + c.src.serialOf(dev) + `"}`), nil
 }
 

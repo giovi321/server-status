@@ -35,6 +35,12 @@ type MQTT struct {
 	panoConfig func() ([]byte, error)
 	// panoPurge marks the integration on, for Purge.
 	panoPurge bool
+	// smartConnect, when set, is called on every (re)connect so the SMART
+	// publisher sends its state and kept results again.
+	smartConnect func()
+	// maintenance, when set, receives the retained maintenance request of
+	// this node, on every (re)connect and on every change.
+	maintenance func(payload []byte)
 }
 
 // SetPanopticonPurge makes Purge also clear the retained Panopticon topics.
@@ -46,6 +52,42 @@ func (m *MQTT) SetPanopticonManifest(fn func() ([]byte, error)) { m.manifest = f
 
 // SetPanopticonConfig switches on the config topic. Call it before Connect.
 func (m *MQTT) SetPanopticonConfig(fn func() ([]byte, error)) { m.panoConfig = fn }
+
+// SetPanopticonSmart switches on the SMART topics: fn is called on every
+// (re)connect, from the client's own goroutine, and must not block. Call it
+// before Connect.
+func (m *MQTT) SetPanopticonSmart(fn func()) { m.smartConnect = fn }
+
+// SetPanopticonMaintenance subscribes to the node's retained maintenance
+// request; fn gets the payload, empty when the request was cleared. Call it
+// before Connect. Without it the topic is never read.
+func (m *MQTT) SetPanopticonMaintenance(fn func(payload []byte)) { m.maintenance = fn }
+
+func (m *MQTT) publishSmart(what, topic string, retained bool, body []byte) error {
+	if m.client == nil || !m.client.IsConnected() {
+		return fmt.Errorf("mqtt sink not connected; skipping panopticon smart %s for %s", what, m.dev.Node)
+	}
+	tok := m.client.Publish(topic, byte(m.sc.QoS), retained, body)
+	if !tok.WaitTimeout(2 * time.Second) {
+		return fmt.Errorf("panopticon smart %s for %s: publish timed out", what, m.dev.Node)
+	}
+	return tok.Error()
+}
+
+// PublishPanopticonSmartResult publishes the retained result of one disk.
+func (m *MQTT) PublishPanopticonSmartResult(component string, body []byte) error {
+	return m.publishSmart("result", panopticon.SmartResultTopic(m.sc.BaseTopic, m.dev.Node, component), true, body)
+}
+
+// PublishPanopticonSmartEvent publishes a live self-test event.
+func (m *MQTT) PublishPanopticonSmartEvent(body []byte) error {
+	return m.publishSmart("event", panopticon.SmartEventTopic(m.sc.BaseTopic, m.dev.Node), false, body)
+}
+
+// PublishPanopticonSmartState publishes the retained runner state.
+func (m *MQTT) PublishPanopticonSmartState(body []byte) error {
+	return m.publishSmart("state", panopticon.SmartStateTopic(m.sc.BaseTopic, m.dev.Node), true, body)
+}
 
 // PublishPanopticonConfig publishes the retained config and waits briefly for
 // it to leave, so a failure is reported to the caller.
@@ -145,6 +187,14 @@ func (m *MQTT) Connect() error {
 			if body, err := m.panoConfig(); err == nil {
 				c.Publish(panopticon.ConfigTopic(m.sc.BaseTopic, m.dev.Node), byte(m.sc.QoS), true, body)
 			}
+		}
+		if m.maintenance != nil {
+			c.Subscribe(panopticon.MaintenanceTopic(m.sc.BaseTopic, m.dev.Node), byte(m.sc.QoS), func(_ mqtt.Client, msg mqtt.Message) {
+				m.maintenance(msg.Payload())
+			})
+		}
+		if m.smartConnect != nil {
+			m.smartConnect()
 		}
 		if m.disp != nil {
 			c.Subscribe(m.sc.BaseTopic+"/"+m.dev.Node+"/cmd/+", byte(m.sc.QoS), func(_ mqtt.Client, msg mqtt.Message) {
@@ -330,6 +380,7 @@ func (m *MQTT) Purge(snap model.Snapshot) error {
 		clear(panopticon.ContainersTopic(m.sc.BaseTopic, m.dev.Node))
 		clear(panopticon.StorageTopic(m.sc.BaseTopic, m.dev.Node))
 		clear(panopticon.ConfigTopic(m.sc.BaseTopic, m.dev.Node))
+		clear(panopticon.SmartStateTopic(m.sc.BaseTopic, m.dev.Node))
 	}
 
 	// 4) Availability last, then graceful disconnect (no LWT republish).
