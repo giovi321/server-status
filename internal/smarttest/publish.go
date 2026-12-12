@@ -2,6 +2,7 @@ package smarttest
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -74,7 +75,11 @@ type resultDoc struct {
 	Retries       int                        `json:"retries"`
 	Smartctl      map[string]json.RawMessage `json:"smartctl"`
 	Arrays        []ArrayState               `json:"arrays"`
-	At            string                     `json:"at"`
+	// ReportLost is set when the smartctl report of the result was lost (the
+	// agent restarted and the stored payload was gone); smartctl is then
+	// empty and arrays are rebuilt from the live topology.
+	ReportLost bool   `json:"report_lost,omitempty"`
+	At         string `json:"at"`
 }
 
 func stamp(t time.Time) string {
@@ -88,8 +93,21 @@ func stamp(t time.Time) string {
 // `smartctl --json -x` output read right after the test (nil when there is
 // none). The payload is capped at MaxResultBytes: the error logs are cut
 // first, then the self-test log to its 10 newest entries. A report that is
-// still too large after both is reduced to the identity sections.
+// still too large after both is reduced to the identity sections. The
+// payload's at is the end of the test here; the Publisher stamps the publish
+// time when it sends the result.
 func ResultPayload(r Result, report json.RawMessage, arrays []ArrayState) ([]byte, error) {
+	return resultPayload(r, report, arrays, false)
+}
+
+// resultPayloadLost renders a result whose smartctl report is gone: the
+// report is empty and report_lost is true, so a reader can tell it from a
+// drive that reported nothing.
+func resultPayloadLost(r Result, arrays []ArrayState) ([]byte, error) {
+	return resultPayload(r, nil, arrays, true)
+}
+
+func resultPayload(r Result, report json.RawMessage, arrays []ArrayState, lost bool) ([]byte, error) {
 	sections, err := reportSections(report)
 	if err != nil {
 		return nil, err
@@ -98,7 +116,7 @@ func ResultPayload(r Result, report json.RawMessage, arrays []ArrayState) ([]byt
 		Model: r.Model, Groups: append([]string{}, r.Groups...), Type: r.Type, Started: stamp(r.Started),
 		Ended: stamp(r.Ended), Result: r.Result, Detail: r.Detail, LBAFirstError: r.LBAFirstError,
 		PowerOnHours: r.PowerOnHours, Retries: r.Retries, Smartctl: map[string]json.RawMessage{},
-		Arrays: arrays, At: stamp(r.Ended)}
+		Arrays: arrays, ReportLost: lost, At: stamp(r.Ended)}
 	if doc.Arrays == nil {
 		doc.Arrays = []ArrayState{}
 	}
@@ -398,6 +416,8 @@ type Publisher struct {
 	Syslog func(line string)
 	// SyncAction reads the sync action of an md array; nil reads sysfs.
 	SyncAction func(name string) string
+	// ResultsDir holds the built result payloads that are not published yet.
+	ResultsDir string
 
 	mu        sync.Mutex
 	wake      chan struct{}
@@ -405,6 +425,7 @@ type Publisher struct {
 	lastState []byte            // state payload as last published, without its timestamp
 	bodies    map[string][]byte // result payloads not published yet, by resultKey
 	pubErr    string            // a publisher failure, shown as last_error until a clean run ends
+	runFault  bool              // a fault happened in the current run: its end does not clear pubErr
 }
 
 // NewPublisher builds a publisher over a runner.
@@ -464,18 +485,17 @@ func (p *Publisher) Tick(now time.Time) {
 	if p.resync {
 		p.resync, p.lastState = false, nil
 	}
-	fault := false
 	for _, ev := range p.Runner.Step(now) {
 		switch {
 		case ev.Kind == "runner_error":
 			p.report(ev)
-			fault = true
+			p.runFault = true
 			continue
+		case ev.Kind == "run_started":
+			p.runFault = false
 		case ev.Kind == "test_finished" && ev.Result != nil:
-			if !p.keep(now, ev) {
-				fault = true
-			}
-		case ev.Kind == "run_finished" && !fault:
+			p.keep(now, ev)
+		case ev.Kind == "run_finished" && !p.runFault:
 			p.pubErr = ""
 		}
 		p.sendEvent(ev)
@@ -499,12 +519,16 @@ func (p *Publisher) report(ev Event) {
 }
 
 // fault reports a failure of the publisher itself and shows it as last_error
-// until a run ends clean. The runner's own failures are in its state already.
+// until a run ends clean. The same failure is reported once until then. The runner's own failures are in its state already.
 func (p *Publisher) fault(now time.Time, stage, component string, err error) {
 	ev := Event{Kind: "runner_error", At: now, Stage: stage, Component: component, Stderr: cut(err.Error(), 1000)}
 	msg := stage + ": " + err.Error()
 	if component != "" {
 		msg = component + " " + msg
+	}
+	p.runFault = true
+	if p.pubErr == msg { // a fault that lasts is reported once
+		return
 	}
 	p.pubErr = msg
 	p.report(ev)
@@ -522,7 +546,7 @@ func (p *Publisher) sendEvent(ev Event) {
 	func() {
 		defer func() {
 			if x := recover(); x != nil {
-				p.log(fmt.Sprintf("server-status smart-tests: runner_error stage=publish stderr=%q", cut(fmt.Sprint("panic: ", x), 1000)))
+				p.fault(ev.At, "publish", "", fmt.Errorf("panic: %v", x))
 			}
 		}()
 		_ = p.Out.Event(body)
@@ -534,8 +558,11 @@ func resultKey(r Result) string {
 }
 
 // keep records a finished disk's result as not published yet and saves it
-// with the state, so a restart or a broker outage does not lose it. It
-// returns false when the payload could not be built.
+// with the state, so a restart or a broker outage does not lose it. The built
+// payload, report included, is stored in ResultsDir next to it. A newer
+// result of a component replaces an older one that was never published: the
+// result topic is retained per component, so the older one would only be
+// overwritten. It returns false when the payload could not be built.
 func (p *Publisher) keep(now time.Time, ev Event) bool {
 	if p.Out == nil {
 		return true
@@ -551,11 +578,25 @@ func (p *Publisher) keep(now time.Time, ev Event) bool {
 		ok = false
 		p.fault(now, "result", res.Component, err)
 		if body, err = ResultPayload(res, nil, arrays); err != nil {
+			p.fault(now, "result", res.Component, fmt.Errorf("result dropped: %w", err))
 			return false
 		}
 	}
+	kept := p.Store.Unpublished()
+	next := make([]Result, 0, len(kept)+1)
+	for _, k := range kept {
+		if k.Component == res.Component {
+			delete(p.bodies, resultKey(k))
+			continue
+		}
+		next = append(next, k)
+	}
+	p.dropBodyFiles(res.Component)
 	p.bodies[resultKey(res)] = body
-	p.Store.SetUnpublished(append(p.Store.Unpublished(), res))
+	if err := p.writeBody(res, body); err != nil {
+		p.log("server-status smart-tests: runner_error stage=result stderr=" + fmt.Sprintf("%q", cut(err.Error(), 1000)))
+	}
+	p.Store.SetUnpublished(append(next, res))
 	if err := p.Store.Save(p.Runner.State()); err != nil {
 		p.log("server-status smart-tests: runner_error stage=state stderr=" + fmt.Sprintf("%q", cut(err.Error(), 1000)))
 	}
@@ -563,7 +604,9 @@ func (p *Publisher) keep(now time.Time, ev Event) bool {
 }
 
 // flush publishes the kept results in order and stops at the first one the
-// broker does not take.
+// broker does not take. A result kept by an earlier run of the agent is read
+// from its file; without the file it is rebuilt from the live topology and
+// marked report_lost. A result is deleted only after it was published.
 func (p *Publisher) flush(now time.Time) {
 	if p.Out == nil {
 		return
@@ -575,17 +618,26 @@ func (p *Publisher) flush(now time.Time) {
 	sent := 0
 	for _, r := range kept {
 		body, ok := p.bodies[resultKey(r)]
-		if !ok { // kept by an earlier run of the agent: the report is gone
+		if !ok {
+			body, ok = p.readBody(r)
+		}
+		if !ok {
+			var arrays []ArrayState
+			if top, err := p.Runner.src.Topology(); err == nil {
+				arrays = ArraysFor(top, r.Groups, p.SyncAction)
+			}
 			var err error
-			if body, err = ResultPayload(r, nil, nil); err != nil {
+			if body, err = resultPayloadLost(r, arrays); err != nil {
+				p.removeBody(r)
 				sent++ // cannot be built: drop it rather than retry forever
 				continue
 			}
 		}
-		if err := p.Out.Result(r.Component, body); err != nil {
+		if err := p.Out.Result(r.Component, restamp(body, now)); err != nil {
 			break
 		}
 		delete(p.bodies, resultKey(r))
+		p.removeBody(r)
 		sent++
 	}
 	if sent == 0 {
@@ -594,6 +646,115 @@ func (p *Publisher) flush(now time.Time) {
 	p.Store.SetUnpublished(kept[sent:])
 	if err := p.Store.Save(p.Runner.State()); err != nil {
 		p.log("server-status smart-tests: runner_error stage=state stderr=" + fmt.Sprintf("%q", cut(err.Error(), 1000)))
+	}
+}
+
+// restamp sets the at of a stored result payload to the publish time.
+func restamp(body []byte, now time.Time) []byte {
+	var d resultDoc
+	if err := json.Unmarshal(body, &d); err != nil {
+		return body
+	}
+	d.At = stamp(now)
+	out, err := json.Marshal(d)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// ---- stored result payloads ----
+
+// fileComponent makes a component usable in a file name.
+func fileComponent(c string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			return r
+		}
+		return '_'
+	}, c)
+}
+
+// bodyFile is the file of a kept result: <component>-<ended unix>.json.
+func (p *Publisher) bodyFile(r Result) string {
+	if p.ResultsDir == "" {
+		return ""
+	}
+	return filepath.Join(p.ResultsDir, fmt.Sprintf("%s-%d.json", fileComponent(r.Component), r.Ended.Unix()))
+}
+
+// writeBody stores a result payload atomically (mode 0600, directory 0700).
+func (p *Publisher) writeBody(r Result, body []byte) error {
+	name := p.bodyFile(r)
+	if name == "" {
+		return nil
+	}
+	if err := os.MkdirAll(p.ResultsDir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(p.ResultsDir, "result-*.tmp")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(body)
+	cerr := tmp.Close()
+	if err := cmp.Or(werr, cerr, os.Chmod(tmp.Name(), 0o600)); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Rename(tmp.Name(), name); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return nil
+}
+
+// readBody reads the stored payload of a kept result. It is not ok when the
+// file is missing or unreadable.
+func (p *Publisher) readBody(r Result) ([]byte, bool) {
+	name := p.bodyFile(r)
+	if name == "" {
+		return nil, false
+	}
+	b, err := os.ReadFile(name)
+	if err != nil {
+		return nil, false
+	}
+	var d resultDoc
+	if json.Unmarshal(b, &d) != nil || d.Component != r.Component || d.V != panopticon.V {
+		return nil, false
+	}
+	return b, true
+}
+
+func (p *Publisher) removeBody(r Result) {
+	if name := p.bodyFile(r); name != "" {
+		os.Remove(name)
+	}
+}
+
+// dropBodyFiles removes every stored payload of a component, so the
+// directory holds at most one file per component.
+func (p *Publisher) dropBodyFiles(component string) {
+	if p.ResultsDir == "" {
+		return
+	}
+	prefix := fileComponent(component) + "-"
+	ents, err := os.ReadDir(p.ResultsDir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		n := e.Name()
+		if !strings.HasPrefix(n, prefix) || !strings.HasSuffix(n, ".json") {
+			continue
+		}
+		digits := strings.TrimSuffix(strings.TrimPrefix(n, prefix), ".json")
+		if digits == "" || strings.Trim(digits, "0123456789") != "" {
+			continue
+		}
+		os.Remove(filepath.Join(p.ResultsDir, n))
 	}
 }
 

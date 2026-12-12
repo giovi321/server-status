@@ -409,6 +409,7 @@ func (r *Runner) watch(now time.Time, run *Run, fresh []Disk) []Event {
 			evs = append(evs, r.statusError(now, run, d, err)...)
 			continue
 		}
+		r.recovered("status", d.Component)
 		if d.State == StateWaiting { // foreign test: only clear the flag
 			if !st.InProgress {
 				d.Foreign = false
@@ -639,6 +640,7 @@ func (r *Runner) begin(now time.Time, run *Run, d *RunDisk) []Event {
 	if err != nil {
 		return r.diskError(now, run, d, "status", err)
 	}
+	r.recovered("status", d.Component)
 	if st.InProgress {
 		d.Foreign = true
 		d.LastPoll = now
@@ -753,6 +755,12 @@ func (r *Runner) fail(now time.Time, stage, component string, err error) Event {
 	r.lastFail[key] = msg
 	r.state.LastError = msg
 	return ev
+}
+
+// recovered forgets the last failure of a stage and component after a
+// success, so the same failure coming back later is reported again.
+func (r *Runner) recovered(stage, component string) {
+	delete(r.lastFail, stage+"\x00"+component)
 }
 
 // save writes the state after a change. A failure is reported once.

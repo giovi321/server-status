@@ -1100,3 +1100,22 @@ func TestSysBusyZFS(t *testing.T) {
 		t.Fatalf("maintenance not read")
 	}
 }
+
+// A fault that recovers and comes back is reported again.
+func TestRecoveredStatusFaultIsReportedAgain(t *testing.T) {
+	h := newHarness(t, map[string]string{"sda": "S1"}, nil, nil)
+	h.r.Step(t0)
+	bad := &CommandError{Command: "smartctl", Exit: 2, Stderr: "broken"}
+	h.ctl.drives["S1"].statusErr = bad
+	if n := len(ofKind(h.r.Step(t0.Add(time.Minute)), "runner_error")); n != 1 {
+		t.Fatalf("first failure: %d runner_errors", n)
+	}
+	h.ctl.drives["S1"].statusErr = nil
+	if n := len(ofKind(h.r.Step(t0.Add(2*time.Minute)), "runner_error")); n != 0 {
+		t.Fatalf("recovery: %d runner_errors", n)
+	}
+	h.ctl.drives["S1"].statusErr = bad
+	if n := len(ofKind(h.r.Step(t0.Add(3*time.Minute)), "runner_error")); n != 1 {
+		t.Fatalf("second failure: %d runner_errors, want it reported again", n)
+	}
+}

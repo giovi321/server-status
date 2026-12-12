@@ -41,6 +41,9 @@ type MQTT struct {
 	// maintenance, when set, receives the retained maintenance request of
 	// this node, on every (re)connect and on every change.
 	maintenance func(payload []byte)
+	// smartComponents, when set, names the disk components whose retained
+	// SMART result topics Purge clears.
+	smartComponents func() []string
 }
 
 // SetPanopticonPurge makes Purge also clear the retained Panopticon topics.
@@ -57,6 +60,11 @@ func (m *MQTT) SetPanopticonConfig(fn func() ([]byte, error)) { m.panoConfig = f
 // (re)connect, from the client's own goroutine, and must not block. Call it
 // before Connect.
 func (m *MQTT) SetPanopticonSmart(fn func()) { m.smartConnect = fn }
+
+// SetPanopticonSmartPurge makes Purge clear the retained SMART result topic of
+// each component fn returns, next to the state topic (only with
+// SetPanopticonPurge).
+func (m *MQTT) SetPanopticonSmartPurge(fn func() []string) { m.smartComponents = fn }
 
 // SetPanopticonMaintenance subscribes to the node's retained maintenance
 // request; fn gets the payload, empty when the request was cleared. Call it
@@ -381,6 +389,11 @@ func (m *MQTT) Purge(snap model.Snapshot) error {
 		clear(panopticon.StorageTopic(m.sc.BaseTopic, m.dev.Node))
 		clear(panopticon.ConfigTopic(m.sc.BaseTopic, m.dev.Node))
 		clear(panopticon.SmartStateTopic(m.sc.BaseTopic, m.dev.Node))
+		if m.smartComponents != nil {
+			for _, c := range m.smartComponents() {
+				clear(panopticon.SmartResultTopic(m.sc.BaseTopic, m.dev.Node, c))
+			}
+		}
 	}
 
 	// 4) Availability last, then graceful disconnect (no LWT republish).

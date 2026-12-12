@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"syscall"
 	"time"
 
@@ -207,6 +208,9 @@ func main() {
 			mq := sink.NewMQTT(sc, dev, disp)
 			if panoOn {
 				mq.SetPanopticonPurge()
+				if smartCol != nil {
+					mq.SetPanopticonSmartPurge(func() []string { return smartComponentList(smartCol.Components()) })
+				}
 				if !*purge {
 					mq.SetPanopticonManifest(func() ([]byte, error) { return pano.Manifest(time.Now()) })
 					if smartPub != nil {
@@ -547,6 +551,21 @@ func (s smartSource) Topology() (panopticon.StoragePayload, error) {
 
 func (s smartSource) SmartDisks() map[string]string { return s.smart.Components() }
 
+// smartComponentList returns the distinct components of a kernel-name map,
+// sorted.
+func smartComponentList(m map[string]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, c := range m {
+		if c != "" && !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // newSmartTests builds the SMART self-test runner and its publisher. With
 // Panopticon off the publisher has no transport and the maintenance check
 // never sees a request.
@@ -563,6 +582,7 @@ func newSmartTests(cfg config.Config, sm *collector.Smart, out *smartTransport, 
 		transport = out
 	}
 	pub := smarttest.NewPublisher(r, store, transport)
+	pub.ResultsDir = filepath.Join(cfg.StateDir, "smart-results")
 	if w, err := syslog.New(syslog.LOG_ERR|syslog.LOG_DAEMON, "server-status"); err == nil {
 		pub.Syslog = func(line string) { _ = w.Err(line) }
 	} else {

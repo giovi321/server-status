@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -315,6 +316,8 @@ type fakeOut struct {
 	up       bool
 	msgs     []outMsg
 	panicNow bool
+	// panicEvents makes every event publish panic.
+	panicEvents bool
 }
 
 func newOut() *fakeOut { return &fakeOut{up: true} }
@@ -322,6 +325,9 @@ func newOut() *fakeOut { return &fakeOut{up: true} }
 func (f *fakeOut) put(kind, comp string, body []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.panicEvents && kind == "event" {
+		panic("transport exploded again")
+	}
 	if f.panicNow && kind == "event" {
 		f.panicNow = false
 		panic("transport exploded")
@@ -653,6 +659,7 @@ func newFilePubHarness(t *testing.T, dir string) (*pubHarness, *FileStore) {
 	h.r = NewRunner(h.cfg, time.UTC, h.src, h.ctl, h.busy, fs)
 	ph := &pubHarness{harness: h, out: newOut(), res: fs}
 	ph.pub = NewPublisher(h.r, fs, ph.out)
+	ph.pub.ResultsDir = filepath.Join(dir, "smart-results")
 	ph.pub.Syslog = func(s string) { ph.log = append(ph.log, s) }
 	ph.pub.SyncAction = func(string) string { return "idle" }
 	return ph, fs
@@ -711,6 +718,7 @@ func TestUnpublishedResultsSurviveRestart(t *testing.T) {
 	h2.r = NewRunner(h2.cfg, time.UTC, h2.src, h2.ctl, h2.busy, fs2)
 	out2 := newOut()
 	pub2 := NewPublisher(h2.r, fs2, out2)
+	pub2.ResultsDir = filepath.Join(dir, "smart-results")
 	pub2.Syslog = func(string) {}
 	pub2.Connected()
 	pub2.Tick(t0.Add(3 * time.Minute))
@@ -882,5 +890,326 @@ func TestMaintenanceStateFeedsTheRunner(t *testing.T) {
 	evs := r.Step(t0)
 	if h.ctl.count("start") != 0 || len(ofKind(evs, "test_deferred")) == 0 {
 		t.Fatalf("test started in maintenance: %v %v", h.ctl.calls, kinds(evs))
+	}
+}
+
+// ---- fix round: kept reports, per-run faults, deduplicated panics ----
+
+// restart builds a new publisher over the same state directory, as after a
+// restart of the agent.
+func restart(t *testing.T, dir string) (*Publisher, *fakeOut, *FileStore) {
+	t.Helper()
+	h2 := mirror2(t, nil)
+	fs2 := &FileStore{Dir: dir}
+	h2.r = NewRunner(h2.cfg, time.UTC, h2.src, h2.ctl, h2.busy, fs2)
+	out2 := newOut()
+	pub2 := NewPublisher(h2.r, fs2, out2)
+	pub2.ResultsDir = filepath.Join(dir, "smart-results")
+	pub2.Syslog = func(string) {}
+	pub2.SyncAction = func(string) string { return "idle" }
+	return pub2, out2, fs2
+}
+
+// A result kept while the broker is down and across a restart goes out with
+// its report, and its file is gone afterwards.
+func TestKeptResultKeepsItsReportAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	ph, _ := newFilePubHarness(t, dir)
+	ph.out.setUp(false)
+	ph.pub.Tick(t0)
+	ph.ctl.end("S1", "passed", 1010, nil)
+	ph.pub.Tick(t0.Add(time.Minute))
+
+	files, _ := filepath.Glob(filepath.Join(dir, "smart-results", "*.json"))
+	if len(files) != 1 {
+		t.Fatalf("result files %v", files)
+	}
+	if fi, err := os.Stat(files[0]); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("file mode %v %v", fi, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "smart-results")); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode %v %v", fi, err)
+	}
+
+	pub2, out2, _ := restart(t, dir)
+	pub2.Connected()
+	pub2.Tick(t0.Add(3 * time.Minute))
+	res := out2.of("result")
+	if len(res) != 1 {
+		t.Fatalf("results %+v", res)
+	}
+	m := decodeMap(t, res[0].Body)
+	s, _ := m["smartctl"].(map[string]any)
+	if s["serial_number"] != "S1" {
+		t.Fatalf("report lost across the restart: %v", s)
+	}
+	if _, has := m["report_lost"]; has {
+		t.Fatalf("report_lost set on an intact report: %v", m)
+	}
+	if arr, _ := m["arrays"].([]any); len(arr) != 1 {
+		t.Fatalf("arrays %v", m["arrays"])
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "smart-results", "*.json")); len(left) != 0 {
+		t.Fatalf("file kept after publishing: %v", left)
+	}
+}
+
+// The file stays while the broker does not take the result.
+func TestKeptResultFileStaysUntilPublished(t *testing.T) {
+	dir := t.TempDir()
+	ph, _ := newFilePubHarness(t, dir)
+	ph.out.setUp(false)
+	ph.pub.Tick(t0)
+	ph.ctl.end("S1", "passed", 1010, nil)
+	ph.pub.Tick(t0.Add(time.Minute))
+	ph.pub.Tick(t0.Add(2 * time.Minute))
+	if files, _ := filepath.Glob(filepath.Join(dir, "smart-results", "*.json")); len(files) != 1 {
+		t.Fatalf("files %v", files)
+	}
+}
+
+// With the file gone the result is rebuilt from the live topology and marked.
+func TestMissingReportFileMarksReportLost(t *testing.T) {
+	dir := t.TempDir()
+	ph, _ := newFilePubHarness(t, dir)
+	ph.out.setUp(false)
+	ph.pub.Tick(t0)
+	ph.ctl.end("S1", "passed", 1010, nil)
+	ph.pub.Tick(t0.Add(time.Minute))
+	files, _ := filepath.Glob(filepath.Join(dir, "smart-results", "*.json"))
+	for _, f := range files {
+		if err := os.Remove(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pub2, out2, _ := restart(t, dir)
+	pub2.Connected()
+	pub2.Tick(t0.Add(3 * time.Minute))
+	res := out2.of("result")
+	if len(res) != 1 {
+		t.Fatalf("results %+v", res)
+	}
+	m := decodeMap(t, res[0].Body)
+	if m["report_lost"] != true || m["result"] != "passed" {
+		t.Fatalf("payload %v", m)
+	}
+	arr, _ := m["arrays"].([]any)
+	if len(arr) != 1 || arr[0].(map[string]any)["name"] != "md0" {
+		t.Fatalf("arrays not rebuilt from the topology: %v", m["arrays"])
+	}
+}
+
+// A file that cannot be read is the same as a missing one.
+func TestUnreadableReportFileMarksReportLost(t *testing.T) {
+	dir := t.TempDir()
+	ph, _ := newFilePubHarness(t, dir)
+	ph.out.setUp(false)
+	ph.pub.Tick(t0)
+	ph.ctl.end("S1", "passed", 1010, nil)
+	ph.pub.Tick(t0.Add(time.Minute))
+	files, _ := filepath.Glob(filepath.Join(dir, "smart-results", "*.json"))
+	for _, f := range files {
+		if err := os.WriteFile(f, []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pub2, out2, _ := restart(t, dir)
+	pub2.Connected()
+	pub2.Tick(t0.Add(3 * time.Minute))
+	res := out2.of("result")
+	if len(res) != 1 || decodeMap(t, res[0].Body)["report_lost"] != true {
+		t.Fatalf("results %+v", res)
+	}
+}
+
+// The directory holds one file per component: the newest result wins, the
+// older one is not published later.
+func TestResultFilesBoundedPerComponent(t *testing.T) {
+	dir := t.TempDir()
+	ph, _ := newFilePubHarness(t, dir)
+	ph.out.setUp(false)
+	ph.runToFinish(t)
+	next := time.Date(2027, time.January, 1, 1, 0, 0, 0, time.UTC)
+	ph.pub.Tick(next)
+	ph.ctl.end("S1", "failed", 1100, nil)
+	ph.pub.Tick(next.Add(time.Minute))
+	ph.ctl.end("S2", "passed", 1110, nil)
+	ph.pub.Tick(next.Add(2 * time.Minute))
+
+	files, _ := filepath.Glob(filepath.Join(dir, "smart-results", "*.json"))
+	if len(files) != 2 {
+		t.Fatalf("files %v", files)
+	}
+	left := ph.res.Unpublished()
+	if len(left) != 2 {
+		t.Fatalf("unpublished %+v", left)
+	}
+	ph.out.setUp(true)
+	ph.pub.Tick(next.Add(3 * time.Minute))
+	res := ph.out.of("result")
+	if len(res) != 2 {
+		t.Fatalf("results %+v", res)
+	}
+	for _, r := range res {
+		if r.Component == "disk-s1" && decodeMap(t, r.Body)["result"] != "failed" {
+			t.Fatalf("an older result was published for disk-s1: %s", r.Body)
+		}
+	}
+}
+
+// at is the publish time, ended stays the end of the test.
+func TestResultAtIsPublishTime(t *testing.T) {
+	dir := t.TempDir()
+	ph, _ := newFilePubHarness(t, dir)
+	ph.out.setUp(false)
+	ph.pub.Tick(t0)
+	ph.ctl.end("S1", "passed", 1010, nil)
+	ph.pub.Tick(t0.Add(time.Minute))
+	ph.out.setUp(true)
+	later := t0.Add(7 * time.Minute)
+	ph.pub.Connected()
+	ph.pub.Tick(later)
+	res := ph.out.of("result")
+	if len(res) != 1 {
+		t.Fatalf("results %+v", res)
+	}
+	m := decodeMap(t, res[0].Body)
+	if m["at"] != later.UTC().Format(time.RFC3339) {
+		t.Fatalf("at %v, want %s", m["at"], later.UTC().Format(time.RFC3339))
+	}
+	if m["ended"] == m["at"] || m["ended"] == "" {
+		t.Fatalf("ended %v", m["ended"])
+	}
+}
+
+// report_lost is part of the result shape, and absent on an intact result.
+func TestResultReportLostShape(t *testing.T) {
+	body, err := ResultPayload(goldenResult(), readTestdata(t, "report-ata-full.json"), goldenArrays())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, has := decodeMap(t, body)["report_lost"]; has {
+		t.Fatal("report_lost on an intact result")
+	}
+	lost, err := resultPayloadLost(goldenResult(), goldenArrays())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := decodeMap(t, lost)
+	if m["report_lost"] != true {
+		t.Fatalf("report_lost %v", m["report_lost"])
+	}
+	if s, _ := m["smartctl"].(map[string]any); len(s) != 0 {
+		t.Fatalf("smartctl %v", s)
+	}
+	want := decodeMap(t, readTestdata(t, "result-shape.golden.json"))
+	for k := range want {
+		if _, ok := m[k]; !ok {
+			t.Fatalf("lost payload misses %q", k)
+		}
+	}
+}
+
+// A fault early in a run is not cleared by the end of that run.
+func TestPublisherFaultSurvivesItsRunEnd(t *testing.T) {
+	ph := newPubHarness(t, nil)
+	ph.ctl.reportJSON = json.RawMessage(`{"serial_number":`)
+	ph.pub.Tick(t0)
+	ph.ctl.end("S1", "passed", 1010, nil)
+	ph.pub.Tick(t0.Add(time.Minute)) // S1 result cannot be built: fault
+	ph.ctl.reportJSON = nil
+	ph.ctl.end("S2", "passed", 1020, nil)
+	ph.pub.Tick(t0.Add(2 * time.Minute)) // the run finishes in a tick without a fault
+	if len(ph.out.eventsOf(t, "run_finished")) != 1 {
+		t.Fatalf("run did not finish: %v", ph.out.events(t))
+	}
+	if st := ph.out.lastState(t); st["last_error"] == nil {
+		t.Fatalf("last_error cleared by the end of the run that caused it: %v", st)
+	}
+	// The next clean run clears it.
+	next := time.Date(2027, time.January, 1, 1, 0, 0, 0, time.UTC)
+	ph.pub.Tick(next)
+	ph.ctl.end("S1", "passed", 1100, nil)
+	ph.pub.Tick(next.Add(time.Minute))
+	ph.ctl.end("S2", "passed", 1110, nil)
+	ph.pub.Tick(next.Add(2 * time.Minute))
+	if st := ph.out.lastState(t); st["last_error"] != nil {
+		t.Fatalf("last_error not cleared by a clean run: %v", st["last_error"])
+	}
+}
+
+type panicStore struct{ memResults }
+
+func (*panicStore) Unpublished() []Result { panic("store exploded") }
+
+// A publisher panic that repeats is reported once, not at every tick.
+func TestPublisherPanicsAreDeduplicated(t *testing.T) {
+	h := mirror2(t, nil)
+	out := newOut()
+	pub := NewPublisher(h.r, &panicStore{}, out)
+	var log []string
+	pub.Syslog = func(s string) { log = append(log, s) }
+	for i := 0; i < 4; i++ {
+		pub.Tick(t0.Add(time.Duration(i) * time.Minute))
+	}
+	errs := out.eventsOf(t, "runner_error")
+	if len(errs) != 1 || errs[0]["stage"] != "panic" || len(log) != 1 {
+		t.Fatalf("runner_error %v, syslog %q", errs, log)
+	}
+}
+
+// A transport that panics at every event is reported once as well.
+func TestTransportPanicsAreDeduplicated(t *testing.T) {
+	ph := newPubHarness(t, nil)
+	ph.out.panicEvents = true
+	ph.pub.Tick(t0)
+	n := len(ph.log)
+	if n == 0 {
+		t.Fatal("transport panic not logged")
+	}
+	next := time.Date(2027, time.January, 1, 1, 0, 0, 0, time.UTC)
+	ph.pub.Tick(t0.Add(time.Minute))
+	ph.ctl.end("S1", "passed", 1100, nil)
+	ph.pub.Tick(next)
+	ph.pub.Tick(next.Add(time.Minute))
+	if len(ph.log) != n {
+		t.Fatalf("panic logged again: %q", ph.log)
+	}
+}
+
+// A result that cannot be built even without its report is reported, not
+// dropped without a trace.
+func TestResultDroppedOverCapIsReported(t *testing.T) {
+	ph := newPubHarness(t, nil)
+	r := goldenResult()
+	r.Detail = strings.Repeat("x", MaxResultBytes+10)
+	ev := Event{Kind: "test_finished", At: t0, Result: &r, Report: json.RawMessage(`{"serial_number":`)}
+	ph.pub.mu.Lock()
+	ok := ph.pub.keep(t0, ev)
+	ph.pub.mu.Unlock()
+	if ok {
+		t.Fatal("keep reported success for a dropped result")
+	}
+	var dropped bool
+	for _, l := range ph.log {
+		if strings.Contains(l, "dropped") && strings.Contains(l, r.Component) {
+			dropped = true
+		}
+	}
+	if !dropped {
+		t.Fatalf("no syslog line for the dropped result: %q", ph.log)
+	}
+	var evDropped bool
+	for _, e := range ph.out.eventsOf(t, "runner_error") {
+		if s, _ := e["stderr"].(string); strings.Contains(s, "dropped") {
+			evDropped = true
+		}
+	}
+	if !evDropped {
+		t.Fatalf("no runner_error for the dropped result: %v", ph.out.events(t))
+	}
+	if left := ph.res.Unpublished(); len(left) != 0 {
+		t.Fatalf("unpublished %+v", left)
 	}
 }

@@ -28,6 +28,13 @@ type seen struct {
 // broker starts an in-process MQTT broker and returns its port.
 func broker(t *testing.T) int {
 	t.Helper()
+	_, port := brokerServer(t)
+	return port
+}
+
+// brokerServer is broker with the server, to look at its subscriptions.
+func brokerServer(t *testing.T) (*mochi.Server, int) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +51,7 @@ func broker(t *testing.T) int {
 	}
 	go b.Serve()
 	t.Cleanup(func() { b.Close() })
-	return port
+	return b, port
 }
 
 // watch subscribes to everything under the base topic and records it in order.
@@ -390,7 +397,7 @@ func TestPanopticonSmartTopics(t *testing.T) {
 // On every connect the sink tells the SMART publisher and reads the retained
 // maintenance request; without the hooks it does neither.
 func TestPanopticonSmartHooksOnConnect(t *testing.T) {
-	port := broker(t)
+	srv, port := brokerServer(t)
 	sc := config.SinkConfig{Host: "127.0.0.1", Port: port, BaseTopic: "server-status", DiscoveryPrefix: "homeassistant"}
 	body := []byte(`{"v":1,"on":true,"until":"2026-12-07T11:00:00Z"}`)
 	if err := PublishOnce(sc, "server-status-host1-cli", panopticon.MaintenanceTopic("server-status", "host1"), body, true); err != nil {
@@ -418,13 +425,84 @@ func TestPanopticonSmartHooksOnConnect(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// A node without the hooks never subscribes to the maintenance topic.
-	m2 := NewMQTT(sc, model.Device{Node: "host1", Identifier: "server-status-host1"}, command.New())
-	var seenAny bool
-	m2.SetPanopticonManifest(func() ([]byte, error) { seenAny = true; return []byte(`{}`), nil })
+	// The node with the hook is subscribed to its maintenance topic.
+	maintTopic := panopticon.MaintenanceTopic("server-status", "host1")
+	if n := len(srv.Topics.Subscribers(maintTopic).Subscriptions); n != 1 {
+		t.Fatalf("%d subscriptions on %s with the hook set, want 1", n, maintTopic)
+	}
+
+	// A node without the hooks connects, runs the hooks it has, and never
+	// subscribes to its maintenance topic.
+	m2 := NewMQTT(sc, model.Device{Node: "host2", Identifier: "server-status-host2"}, command.New())
+	var manifestCalls int
+	m2.SetPanopticonManifest(func() ([]byte, error) {
+		mu.Lock()
+		manifestCalls++
+		mu.Unlock()
+		return []byte(`{}`), nil
+	})
 	if err := m2.Connect(); err != nil {
 		t.Fatal(err)
 	}
 	defer m2.Close()
-	_ = seenAny
+	waitFor(t, "manifest hook of the second node", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return manifestCalls == 1
+	})
+	// The connect handler subscribes before or after the manifest; give a
+	// subscription that never comes time to show itself with a round trip.
+	if err := PublishOnce(sc, "server-status-host2-cli", "server-status/host2/sentinel", []byte("x"), false); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(srv.Topics.Subscribers(panopticon.MaintenanceTopic("server-status", "host2")).Subscriptions); n != 0 {
+		t.Fatalf("%d subscriptions on the maintenance topic of a node without the hook", n)
+	}
+	mu.Lock()
+	if connects != 1 {
+		t.Fatalf("connect hook ran %d times, want 1 (the second node has none)", connects)
+	}
+	mu.Unlock()
+}
+
+// Purge clears the retained result topic of every disk component the SMART
+// collector knows, next to the state topic.
+func TestPurgeClearsSmartResults(t *testing.T) {
+	port := broker(t)
+	sc := config.SinkConfig{Host: "127.0.0.1", Port: port, BaseTopic: "server-status", DiscoveryPrefix: "homeassistant"}
+	m := NewMQTT(sc, model.Device{Node: "host1", Identifier: "server-status-host1"}, command.New())
+	if err := m.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"disk-abc123", "disk-def456"} {
+		if err := m.PublishPanopticonSmartResult(c, []byte(`{"v":1}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.PublishPanopticonSmartState([]byte(`{"v":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	m.SetPanopticonPurge()
+	m.SetPanopticonSmartPurge(func() []string { return []string{"disk-abc123", "disk-def456"} })
+	if err := m.Purge(model.Snapshot{Device: model.Device{Node: "host1", Identifier: "server-status-host1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishOnce(sc, "server-status-host1-sentinel", "server-status/host1/sentinel", []byte("x"), true); err != nil {
+		t.Fatal(err)
+	}
+	w, stop := watch(t, port, "w")
+	defer stop()
+	defer m.Close()
+	waitFor(t, "retained replay", func() bool {
+		return index(w(), func(s seen) bool { return s.topic == "server-status/host1/sentinel" }) >= 0
+	})
+	for _, topic := range []string{
+		panopticon.SmartResultTopic("server-status", "host1", "disk-abc123"),
+		panopticon.SmartResultTopic("server-status", "host1", "disk-def456"),
+		panopticon.SmartStateTopic("server-status", "host1"),
+	} {
+		if i := index(w(), func(s seen) bool { return s.topic == topic && s.body != "" }); i >= 0 {
+			t.Fatalf("%s survived the purge: %+v", topic, w()[i])
+		}
+	}
 }
