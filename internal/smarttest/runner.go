@@ -317,7 +317,17 @@ func (r *Runner) startRun(now time.Time, fresh []Disk, unmatched []string) []Eve
 
 // newRun queues a run over the given disks and returns its run_started event.
 func (r *Runner) newRun(now time.Time, typ string, scheduled bool, fresh []Disk, unmatched []string) []Event {
-	run := &Run{ID: now.UTC().Format(time.RFC3339), Type: typ, Started: now, Scheduled: scheduled,
+	id := now.UTC().Format(time.RFC3339)
+	if prev := r.state.Run; prev != nil {
+		// A run that follows another in the same second must not reuse its id:
+		// results are keyed by run and component.
+		if base := id; prev.ID == base || strings.HasPrefix(prev.ID, base+"-") {
+			for n := 2; id == base || id == prev.ID; n++ {
+				id = fmt.Sprintf("%s-%d", base, n)
+			}
+		}
+	}
+	run := &Run{ID: id, Type: typ, Started: now, Scheduled: scheduled,
 		State: RunRunning, Unmatched: unmatched}
 	for _, d := range fresh {
 		run.Disks = append(run.Disks, RunDisk{Component: d.Component, Serial: d.Serial, WWN: d.WWN,

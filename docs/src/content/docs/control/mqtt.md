@@ -46,7 +46,9 @@ The `smart-test-run` payload is a JSON object, all keys optional:
 - `type` is `short` or `long` and overrides the configured type for this run
 - Unknown keys, trailing data and a payload over 4096 bytes are refused
 
-A drive that is absent from the topology, or that does not accept `smartctl -X`, is left testing, the abort command answers `ok: false`, and the disk ends by its own result or time limit.
+Before sending `smartctl -X` the agent reads the drive again. A test that has already ended keeps its real result and is not counted as aborted. A drive that is absent from the topology, whose status cannot be read, or that does not accept `smartctl -X`, is left testing, the abort command answers `ok: false`, and the disk ends by its own result or time limit. The run is marked `aborted: true` in the state file once an abort was requested, also when some drives could not be stopped.
+
+Commands run in their own goroutine, so a slow command does not hold up other messages on the connection; a command that takes long publishes its result when it finishes.
 
 ```bash
 mosquitto_pub -h 192.0.2.10 -u mqtt -P "$PW" \

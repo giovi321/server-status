@@ -344,3 +344,83 @@ func TestCommandsThroughTheDispatcher(t *testing.T) {
 		t.Fatalf("abort: %+v", res)
 	}
 }
+
+func TestAbortKeepsTheRealResultOfAFinishedTest(t *testing.T) {
+	h := mirror2(t, nil)
+	h.r.Step(t0)
+	h.ctl.end("S1", "passed", 1010, nil) // ended since the last poll
+	h.ctl.calls = nil
+	sum, err := h.r.Abort(t0.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.ctl.count("abort") != 0 || len(sum.Aborted) != 0 || !reflect.DeepEqual(sum.Ended, []string{"disk-s1"}) {
+		t.Fatalf("calls %v, summary %+v", h.ctl.calls, sum)
+	}
+	if h.disk("S2").Result != ResultSkipped {
+		t.Fatalf("the queue must be dropped: %+v", h.disk("S2"))
+	}
+	evs := h.r.Step(t0.Add(2 * time.Minute))
+	var got []string
+	for _, e := range ofKind(evs, "test_finished") {
+		got = append(got, e.Component+"="+e.Outcome)
+	}
+	if !reflect.DeepEqual(got, []string{"disk-s2=skipped", "disk-s1=passed"}) && !reflect.DeepEqual(got, []string{"disk-s1=passed", "disk-s2=skipped"}) {
+		t.Fatalf("outcomes %v", got)
+	}
+	if h.r.State().Run.State != RunFinished || h.ctl.count("abort") != 0 {
+		t.Fatalf("run %+v, calls %v", h.r.State().Run, h.ctl.calls)
+	}
+}
+
+func TestAbortStopFailureLeavesTheTestRunning(t *testing.T) {
+	h := mirror2(t, nil)
+	h.r.Step(t0)
+	h.ctl.abortErr = errors.New("smartctl -X failed")
+	sum, err := h.r.Abort(t0.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sum.Failed, []string{"disk-s1"}) || len(sum.Aborted) != 0 {
+		t.Fatalf("summary %+v", sum)
+	}
+	if h.disk("S1").State != StateTesting || h.disk("S2").Result != ResultSkipped {
+		t.Fatalf("disks %+v", h.r.State().Run.Disks)
+	}
+	evs := h.r.Step(t0.Add(2 * time.Minute))
+	var stages []string
+	for _, e := range ofKind(evs, "runner_error") {
+		stages = append(stages, e.Stage)
+	}
+	if !reflect.DeepEqual(stages, []string{"abort"}) || !strings.Contains(h.r.LastError(), "smartctl -X failed") {
+		t.Fatalf("stages %v, last error %q", stages, h.r.LastError())
+	}
+	pub := NewPublisher(h.r, &memResults{}, nil)
+	pub.Now = func() time.Time { return t0.Add(3 * time.Minute) }
+	if res := pub.AbortCommand(context.Background(), nil); res.OK {
+		t.Fatalf("a second abort over a run with a stuck test: %+v", res)
+	}
+}
+
+func TestAbortThenManualRunInTheSameSecond(t *testing.T) {
+	h := mirror2(t, nil)
+	h.r.Step(t0)
+	if _, err := h.r.Abort(t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	first := h.r.State().Run.ID
+	if _, err := h.r.StartManual(t0, RunRequest{}); err != nil { // same second as the first run's start
+		t.Fatal(err)
+	}
+	second := h.r.State().Run.ID
+	if first != t0.Format(time.RFC3339) || second == first {
+		t.Fatalf("ids %q then %q", first, second)
+	}
+	h.r.Abort(t0)
+	if _, err := h.r.StartManual(t0, RunRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if third := h.r.State().Run.ID; third == second || third == first {
+		t.Fatalf("third id %q", third)
+	}
+}

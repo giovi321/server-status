@@ -170,6 +170,7 @@ type AbortSummary struct {
 	Aborted []string // tests the agent started, stopped and marked aborted
 	Dropped int      // disks that were still queued
 	Failed  []string // tests that could not be stopped; they carry on
+	Ended   []string // tests that had already ended; the next step records their real result
 }
 
 // Abort stops the tests the agent started in the active run, marks them
@@ -198,6 +199,18 @@ func (r *Runner) Abort(now time.Time) (AbortSummary, error) {
 				continue
 			}
 			refresh(d, cur)
+			st, err := r.ctl.Status(d.Device, r.devType(d.Device))
+			if err != nil {
+				evs = append(evs, r.fail(now, "status", d.Component, err))
+				sum.Failed = append(sum.Failed, d.Component)
+				continue
+			}
+			if !st.InProgress {
+				// The test ended since the last poll: keep its real result.
+				d.LastPoll = time.Time{}
+				sum.Ended = append(sum.Ended, d.Component)
+				continue
+			}
 			if err := r.ctl.Abort(d.Device, r.devType(d.Device)); err != nil {
 				evs = append(evs, r.fail(now, "abort", d.Component, err))
 				sum.Failed = append(sum.Failed, d.Component)

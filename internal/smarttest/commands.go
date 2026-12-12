@@ -72,6 +72,9 @@ func (p *Publisher) AbortCommand(_ context.Context, payload []byte) (res command
 	}
 	p.poke()
 	msg := fmt.Sprintf("aborted %d tests, dropped %d queued disks", len(sum.Aborted), sum.Dropped)
+	if len(sum.Ended) > 0 {
+		msg += fmt.Sprintf("; %d had already ended and keep their result", len(sum.Ended))
+	}
 	if len(sum.Failed) > 0 {
 		return command.Result{Message: msg + "; could not stop: " + strings.Join(sum.Failed, ", ")}
 	}

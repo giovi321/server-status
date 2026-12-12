@@ -154,4 +154,9 @@ Setting `enabled: false` stops the runner. The retained `state` and `result` top
 
 ## Manual runs
 
-`smart-tests run` and `smart-tests abort` send the commands `smart-test-run` and `smart-test-abort`. A manual run ignores the window, uses the same group and busy rules and does not count as the window's scheduled run. A scheduled run may therefore start after a manual run that finished inside the window. See [MQTT commands](../../control/mqtt/#smart-self-test-commands) and the [CLI](../../reference/cli/).
+`smart-tests run` and `smart-tests abort` send the commands `smart-test-run` and `smart-test-abort`. A manual run ignores the window, uses the same group and busy rules and does not count as the window's scheduled run. The window and manual runs interact in two ways:
+
+- A manual run that finishes inside the window lets the scheduled run start after it, because the window has no scheduled run yet
+- A manual run that is still active when the window closes means that window's scheduled run is skipped: a run starts only while no run is active and the clock is inside the window. The next window runs as usual
+
+`smart-test-abort` marks the run `aborted: true` in the state file. The flag records that an abort was requested. Drives that could not be stopped are reported in the command answer and keep testing until their own result or time limit, so a run with `aborted: true` can still end with results other than `aborted`. A test that had already ended when the abort arrived keeps its real result. See [MQTT commands](../../control/mqtt/#smart-self-test-commands) and the [CLI](../../reference/cli/).

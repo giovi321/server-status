@@ -101,6 +101,8 @@ type fakeCtl struct {
 	panics bool
 	// reportJSON, when set, is what Report returns.
 	reportJSON json.RawMessage
+	// abortErr, when set, is what Abort returns.
+	abortErr error
 }
 
 func (c *fakeCtl) drive(dev string) *fakeDrive {
@@ -140,6 +142,9 @@ func (c *fakeCtl) Status(dev, _ string) (Status, error) {
 
 func (c *fakeCtl) Abort(dev, _ string) error {
 	c.calls = append(c.calls, "abort "+dev)
+	if c.abortErr != nil {
+		return c.abortErr
+	}
 	c.drive(dev).inProgress = false
 	return nil
 }

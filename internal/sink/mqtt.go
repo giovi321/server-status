@@ -205,16 +205,7 @@ func (m *MQTT) Connect() error {
 			m.smartConnect()
 		}
 		if m.disp != nil {
-			c.Subscribe(m.sc.BaseTopic+"/"+m.dev.Node+"/cmd/+", byte(m.sc.QoS), func(_ mqtt.Client, msg mqtt.Message) {
-				if msg.Retained() {
-					return
-				}
-				parts := strings.Split(msg.Topic(), "/")
-				name := parts[len(parts)-1]
-				res := m.disp.Run(context.Background(), name, msg.Payload())
-				body, _ := json.Marshal(res)
-				m.client.Publish(m.sc.BaseTopic+"/"+m.dev.Node+"/cmd/"+name+"/result", byte(m.sc.QoS), false, body)
-			})
+			c.Subscribe(m.sc.BaseTopic+"/"+m.dev.Node+"/cmd/+", byte(m.sc.QoS), m.onCommand)
 		}
 	})
 
@@ -224,6 +215,35 @@ func (m *MQTT) Connect() error {
 		return fmt.Errorf("mqtt connect timeout to %s:%d", m.sc.Host, m.sc.Port)
 	}
 	return tok.Error()
+}
+
+// onCommand handles a message on the command topic. The handler and the
+// publish of its result run off the client's callback goroutine: a command can
+// take many seconds, and a callback that blocks stalls every inbound message,
+// including acknowledgements and pings, until the broker drops the connection.
+func (m *MQTT) onCommand(_ mqtt.Client, msg mqtt.Message) {
+	if msg.Retained() {
+		return
+	}
+	parts := strings.Split(msg.Topic(), "/")
+	name := parts[len(parts)-1]
+	payload := append([]byte(nil), msg.Payload()...) // the client reuses its buffer
+	go func() {
+		res := m.runCommand(name, payload)
+		body, _ := json.Marshal(res)
+		m.client.Publish(m.sc.BaseTopic+"/"+m.dev.Node+"/cmd/"+name+"/result", byte(m.sc.QoS), false, body)
+	}()
+}
+
+// runCommand runs a command; a panic in a handler becomes a failed result
+// instead of ending the agent.
+func (m *MQTT) runCommand(name string, payload []byte) (res command.Result) {
+	defer func() {
+		if x := recover(); x != nil {
+			res = command.Result{Message: fmt.Sprintf("%s failed: %v", name, x)}
+		}
+	}()
+	return m.disp.Run(context.Background(), name, payload)
 }
 
 // Publish sends discovery (once per connection per metric) then the current state for each metric.
