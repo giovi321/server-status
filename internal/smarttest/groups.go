@@ -2,6 +2,8 @@
 package smarttest
 
 import (
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -17,6 +19,7 @@ import (
 // in no group has none: it is a group of its own.
 type Disk struct {
 	Serial    string
+	WWN       string
 	Device    string // kernel name at the time of the topology read, for display only
 	Component string
 	Model     string
@@ -27,8 +30,19 @@ type Disk struct {
 // from the storage topology. smartDisks is the set of disks the SMART
 // collector publishes: kernel name to component (smart.Components()). A disk
 // that is not in it is never listed. A partition that is a member counts as
-// its parent disk. Disks are matched later by Serial, never by Device.
-func Disks(p panopticon.StoragePayload, cfg config.SmartTestsConfig, smartDisks map[string]string) []Disk {
+// its parent disk. Disks are matched later by Serial, never by Device. A disk
+// seen under two kernel names (same serial) is listed once, under the first
+// name in sort order.
+//
+// With disks: arrays, each name in cfg.Arrays must be an md array or a zfs
+// pool (the pool name with or without the "zfs:" prefix); names that match
+// neither are returned as unmatched so the caller can report them. A pool
+// covers the disks of its data vdevs and of special and dedup devices; spare,
+// log and cache devices are left out.
+//
+// The result is only complete when TopologyError(p) is nil: callers must check
+// it first and refuse to start on an error.
+func Disks(p panopticon.StoragePayload, cfg config.SmartTestsConfig, smartDisks map[string]string) (disks []Disk, unmatched []string) {
 	byID := make(map[string]panopticon.StorageDevice, len(p.Devices))
 	for _, d := range p.Devices {
 		byID[d.ID] = d
@@ -76,26 +90,50 @@ func Disks(p panopticon.StoragePayload, cfg config.SmartTestsConfig, smartDisks 
 		}
 	}
 
+	// Disks that only serve a pool as spare, log or cache.
+	auxiliary := map[string]bool{}
+	for _, z := range p.ZFSDevices {
+		switch z.Role {
+		case "spare", "log", "cache":
+			auxiliary[z.ID] = true
+		}
+	}
+
 	var wanted map[string]bool // nil: every published disk
 	if cfg.Disks == "arrays" {
 		wanted = map[string]bool{}
 		for _, name := range cfg.Arrays {
-			id := name
-			if _, ok := byID[id]; !ok {
-				id = "zfs:" + name
+			id := ""
+			for _, c := range []string{name, "zfs:" + name} {
+				if d, ok := byID[c]; ok && (d.MD != nil || d.Type == "zpool") {
+					id = c
+					break
+				}
+			}
+			if id == "" {
+				unmatched = append(unmatched, name)
+				continue
 			}
 			for disk := range membersOf(id) {
+				if byID[id].Type == "zpool" && auxiliary[disk] {
+					continue
+				}
 				wanted[disk] = true
 			}
 		}
 	}
-	excluded := map[string]bool{}
+	excludedSerial := map[string]bool{}
+	excludedWWN := map[string]bool{}
 	for _, e := range cfg.Exclude {
-		excluded[strings.ToLower(e)] = true
+		excludedSerial[strings.ToLower(strings.TrimSpace(e))] = true
+		excludedWWN[normWWN(e)] = true
 	}
 
 	var out []Disk
-	for _, d := range p.Devices {
+	devs := append([]panopticon.StorageDevice(nil), p.Devices...)
+	sort.SliceStable(devs, func(i, j int) bool { return devs[i].ID < devs[j].ID })
+	seenSerial := map[string]bool{}
+	for _, d := range devs {
 		if d.Type != "disk" {
 			continue
 		}
@@ -103,18 +141,55 @@ func Disks(p panopticon.StoragePayload, cfg config.SmartTestsConfig, smartDisks 
 		if !published || (wanted != nil && !wanted[d.ID]) {
 			continue
 		}
-		if (d.Serial != "" && excluded[strings.ToLower(d.Serial)]) || (d.WWN != "" && excluded[strings.ToLower(d.WWN)]) {
+		if (d.Serial != "" && excludedSerial[strings.ToLower(strings.TrimSpace(d.Serial))]) || (d.WWN != "" && excludedWWN[normWWN(d.WWN)]) {
 			continue
 		}
 		if d.Component != "" {
 			comp = d.Component
 		}
+		if d.Serial != "" {
+			if seenSerial[d.Serial] {
+				continue
+			}
+			seenSerial[d.Serial] = true
+		}
 		g := groups[d.ID]
 		sort.Strings(g)
-		out = append(out, Disk{Serial: d.Serial, Device: d.ID, Component: comp, Model: d.Model, Groups: g})
+		out = append(out, Disk{Serial: d.Serial, WWN: d.WWN, Device: d.ID, Component: comp, Model: d.Model, Groups: g})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Device < out[j].Device })
-	return out
+	return out, unmatched
+}
+
+// normWWN strips spaces and a leading 0x and lower-cases, so "0x5000AB" and
+// "5000ab" compare equal.
+func normWWN(s string) string {
+	s = strings.ToLower(strings.Join(strings.Fields(s), ""))
+	return strings.TrimPrefix(s, "0x")
+}
+
+// TopologyError reports why p cannot be trusted to give every redundancy
+// group: devices not read, devices omitted by the size cap, md or zfs sources
+// missing, or a zfs leaf device that could not be resolved to a disk. A run
+// must not start on such a topology, because a group could be missed and two
+// members of one array tested at once.
+func TopologyError(p panopticon.StoragePayload) error {
+	if p.Devices == nil {
+		return errors.New("storage topology not read")
+	}
+	if p.Omitted > 0 {
+		return fmt.Errorf("storage topology incomplete: %d devices omitted", p.Omitted)
+	}
+	for _, m := range p.Missing {
+		if m == "md" || m == "zfs" {
+			return fmt.Errorf("storage topology incomplete: %s source missing", m)
+		}
+	}
+	for _, z := range p.ZFSDevices {
+		if z.ID == "" {
+			return fmt.Errorf("storage topology incomplete: zfs device %q not resolved", z.Path)
+		}
+	}
+	return nil
 }
 
 // redundantVdev reports whether a ZFS vdev kind holds redundancy.
