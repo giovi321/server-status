@@ -23,6 +23,8 @@ smart_tests:
 server-status -c /etc/server-status/config.yaml smart-tests plan
 ```
 
+The `smart-tests`, `maintenance` and `storage` subcommands read `/etc/server-status/server-status.env`, the service's `EnvironmentFile`, for variables that are not already set, so `${MQTT_PASSWORD}` in the config resolves when you run them from a shell as root. A variable you have set yourself wins over the file. If the file is unreadable (not root), export the variables first: `set -a; . /etc/server-status/server-status.env; set +a`.
+
 `plan` reads the live disks and the config and prints the order, the group of every disk, the disks that would be skipped and why, array names in the config that match nothing, and the next scheduled start. It starts nothing and works without a running agent. It also works with `enabled: false`, and says so.
 
 ## What a run is
@@ -131,6 +133,12 @@ Each result goes to `<base>/<node>/panopticon/smart/result/<component>`, retaine
 A result that cannot be published, because the broker is down, is kept in the state file and in a file under `<state_dir>/smart-results` and sent when the connection is back, oldest first, so the retained topic ends on the newest. A result kept through an agent restart still has its report, because the report file is kept next to it. If that file is gone, the result is sent with `report_lost: true` and an empty `smartctl` section.
 
 At most 4 unpublished results are kept per disk. Past that, the oldest `passed` result is dropped first, and the drop is written to syslog. The state file's `unpublished` list can hold several entries for one disk. If the agent dies between dropping a result's file and saving the state, that result is published once more, with `report_lost`.
+
+### smartctl exit status
+
+smartctl's exit status is a bitmask. Bit 0 (1, command line did not parse) and bit 1 (2, device could not be opened) are failures: the call is an error as described below. Bits 2 to 7 (4 to 128) are not. They are common on healthy desktop drives, where bit 2 (4) means a SMART command failed, often an unsupported log page, and the JSON is still complete. The agent keeps the output of a report, status, start or abort that exits with these bits set. They do not give the disk the result `error`, free a group or set `last_error`. Invalid JSON, or valid JSON with bit 0 or 1 set, is still a failure.
+
+The bits of the report read after a test are published in the result as `smartctl_exit_bits`, an integer that is absent when 0. Bit 3 (8, the disk is failing) and bit 4 (16, prefail attributes are below threshold) are health signals for the reader of the result, not runner errors.
 
 ### Runner failures
 

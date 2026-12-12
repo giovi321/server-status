@@ -135,6 +135,7 @@ Published only when `smart_tests.enabled` is `true` and the `panopticon` section
   "lba_first_error": null,
   "power_on_hours": 41230,
   "retries": 0,
+  "smartctl_exit_bits": 4,
   "smartctl": {},
   "arrays": [{"name": "md0", "level": "raid1", "state": "clean", "sync_action": "idle",
               "members": [{"device": "sda", "serial": "S1", "role": "active"},
@@ -150,6 +151,7 @@ Published only when `smart_tests.enabled` is `true` and the `panopticon` section
 - `groups` and `arrays` come from the storage topology: one entry per redundancy group the disk is in. `sync_action` is the array's md sync action at the end of the test and is absent for a ZFS vdev
 - `at` is the time the result was published. A result that was kept while the broker was down carries the time it was finally sent, not `ended`
 - `report_lost` is `true` when the stored report was lost across an agent restart. It is absent otherwise. `smartctl` is then `{}` and `arrays` is rebuilt from the topology at that time
+- `smartctl_exit_bits` is the non-fatal part (bits 2 to 7) of smartctl's exit status for the report, for example `4` when a SMART command failed on a drive that otherwise answered. It is absent when 0. Bit 3 (`8`, disk failing) and bit 4 (`16`, prefail attributes) are health signals. Bits 0 and 1 are failures and never appear here: the disk gets the result `error` instead
 - `smartctl` holds these sections of `smartctl --json -x`, read right after the test: `device`, `model_name`, `serial_number`, `firmware_version`, `user_capacity`, `rotation_rate`, `smart_status`, `temperature`, `power_on_time`, `power_cycle_count`, `ata_smart_attributes`, `ata_smart_data.self_test`, `ata_smart_self_test_log`, `ata_smart_error_log` (summary and the 8 newest entries), `nvme_smart_health_information_log`, `nvme_self_test_log`, `nvme_error_information_log` (8 newest entries) and `smartctl.exit_status`
 - The payload is capped at 64 KiB. The error logs lose their entries first, then the self-test log is cut to its 10 newest entries. If that is not enough, only the identity and status sections stay
 
