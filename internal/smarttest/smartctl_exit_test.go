@@ -92,11 +92,10 @@ func TestStatusParsedOnNonFatalExitBits(t *testing.T) {
 
 func TestStartAndAbortAcceptNonFatalExitBits(t *testing.T) {
 	for _, exit := range []int{4, 8, 16, 64, 128} {
-		s := execWith([]byte("Test has begun"), exit)
-		if err := s.Start("sda", "", "long"); err != nil {
+		if err := execWith([]byte("Self-test has begun"), exit).Start("sda", "", "long"); err != nil {
 			t.Errorf("start exit %d: %v", exit, err)
 		}
-		if err := s.Abort("sda", ""); err != nil {
+		if err := execWith([]byte("Self-testing aborted!"), exit).Abort("sda", ""); err != nil {
 			t.Errorf("abort exit %d: %v", exit, err)
 		}
 	}
@@ -131,5 +130,61 @@ func TestResultPayloadExitBits(t *testing.T) {
 	body, _ = ResultPayload(Result{Run: "r1", Component: "disk-s1", Result: ResultPassed}, nil, nil)
 	if strings.Contains(string(body), "smartctl_exit_bits") {
 		t.Errorf("smartctl_exit_bits present for exit 0: %s", body)
+	}
+}
+
+// execText returns an ExecSmartctl that prints out on stdout and errText on
+// stderr and exits with exit.
+func execText(out, errText string, exit int) ExecSmartctl {
+	return ExecSmartctl{Bin: "smartctl", Run: func(string, ...string) ([]byte, []byte, int, error) {
+		return []byte(out), []byte(errText), exit, nil
+	}}
+}
+
+func TestStartWithBit2ChecksOutput(t *testing.T) {
+	if err := execText("Sending command: \"Execute SMART Extended self-test routine immediately in off-line mode\".\nSelf-test has begun\n", "", 4).Start("sda", "", "long"); err != nil {
+		t.Errorf("begun with bit 2: %v", err)
+	}
+	err := execText("Warning: device does not support Extended Self-Test\n", "", 4).Start("sda", "", "long")
+	if !errors.Is(err, ErrNotSupported) {
+		t.Errorf("unsupported test with bit 2: err = %v, want ErrNotSupported", err)
+	}
+	err = execText("Execute SMART Extended self-test routine immediately in off-line mode failed: Input/output error\n", "", 4).Start("sda", "", "long")
+	var ce *CommandError
+	if !errors.As(err, &ce) || ce.Exit != 4 {
+		t.Errorf("other failure with bit 2: err = %v, want CommandError exit 4", err)
+	}
+	// Other non-fatal bits do not need the confirmation text.
+	if err := execText("", "", 8).Start("sda", "", "long"); err != nil {
+		t.Errorf("bit 3: %v", err)
+	}
+}
+
+func TestAbortWithBit2ChecksOutput(t *testing.T) {
+	if err := execText("Self-testing aborted!\n", "", 4).Abort("sda", ""); err != nil {
+		t.Errorf("aborted with bit 2: %v", err)
+	}
+	var ce *CommandError
+	err := execText("Abort failed: Input/output error\n", "", 4).Abort("sda", "")
+	if !errors.As(err, &ce) || ce.Exit != 4 {
+		t.Errorf("abort failure with bit 2: err = %v, want CommandError", err)
+	}
+}
+
+func TestStatusHealthBitsReachResult(t *testing.T) {
+	raw := fixture(t, "smartctl-ata-passed.json")
+	st, err := execWith(raw, 4|8|64).Status("sda", "")
+	if err != nil || st.ExitBits != 8 {
+		t.Fatalf("status bits = %d, err %v, want 8 (health bits 3 and 4 only)", st.ExitBits, err)
+	}
+	h := newHarness(t, map[string]string{"sda": "S1"}, nil, nil)
+	h.r.Step(t0)
+	h.ctl.drives["S1"].statusBits = 16
+	h.ctl.reportBits = 4
+	h.r.Step(t0.Add(15 * time.Minute)) // poll while the test runs
+	h.ctl.end("S1", "passed", 1010, nil)
+	fin := ofKind(h.r.Step(t0.Add(time.Hour)), "test_finished")
+	if len(fin) != 1 || fin[0].Result.ExitBits != 4|16 {
+		t.Fatalf("finished = %+v, want exit bits 20", fin)
 	}
 }

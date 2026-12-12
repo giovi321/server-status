@@ -25,9 +25,52 @@ func readsEnvFile(cmd string) bool {
 
 var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// parseEnvValue unescapes a value the way systemd does: single quotes keep
+// everything literally; inside double quotes a backslash escapes the next
+// character and \n, \t and \r are the control characters; unquoted, a
+// backslash escapes the next character. A quote that never closes leaves the
+// value as written.
+func parseEnvValue(v string) string {
+	if n := len(v); n >= 2 && v[0] == '\'' && v[n-1] == '\'' {
+		return v[1 : n-1]
+	}
+	dq := false
+	if n := len(v); n >= 2 && v[0] == '"' && v[n-1] == '"' {
+		v, dq = v[1:n-1], true
+	} else if strings.HasPrefix(v, `"`) || strings.HasPrefix(v, "'") {
+		return v
+	}
+	var b strings.Builder
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if c != '\\' {
+			b.WriteByte(c)
+			continue
+		}
+		i++
+		if i == len(v) {
+			break // a lone trailing backslash
+		}
+		c = v[i]
+		if dq {
+			switch c {
+			case 'n':
+				c = '\n'
+			case 't':
+				c = '\t'
+			case 'r':
+				c = '\r'
+			}
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
 // parseEnvFile reads systemd EnvironmentFile syntax: KEY=VALUE lines, # and ;
-// comments, values optionally in single or double quotes. Lines that are not
-// KEY=VALUE are skipped.
+// comments, values optionally in single or double quotes, with systemd's
+// backslash handling (see parseEnvValue). Lines that are not KEY=VALUE are
+// skipped.
 func parseEnvFile(r io.Reader) map[string]string {
 	out := map[string]string{}
 	sc := bufio.NewScanner(r)
@@ -41,11 +84,7 @@ func parseEnvFile(r io.Reader) map[string]string {
 		if !ok || !envKey.MatchString(k) {
 			continue
 		}
-		v = strings.TrimSpace(v)
-		if n := len(v); n >= 2 && (v[0] == '"' || v[0] == '\'') && v[n-1] == v[0] {
-			v = v[1 : n-1]
-		}
-		out[k] = v
+		out[k] = parseEnvValue(strings.TrimSpace(v))
 	}
 	return out
 }

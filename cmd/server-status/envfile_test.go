@@ -71,3 +71,24 @@ func TestEnvFileSubcommands(t *testing.T) {
 		t.Error("env file read for a non-subcommand")
 	}
 }
+
+func TestParseEnvFileUnescapes(t *testing.T) {
+	in := strings.Join([]string{
+		`UNQUOTED=pa\ss\\word\$x`,
+		`DQ="say \"hi\" \\ \$HOME \n done"`,
+		`SQ='raw \n \\ stays'`,
+		`TRAIL=value\`,
+	}, "\n")
+	got := parseEnvFile(strings.NewReader(in))
+	want := map[string]string{
+		"UNQUOTED": `pass\word$x`,
+		"DQ":       "say \"hi\" \\ $HOME \n done",
+		"SQ":       `raw \n \\ stays`,
+		"TRAIL":    "value",
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q", k, got[k], v)
+		}
+	}
+}

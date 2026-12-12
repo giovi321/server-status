@@ -40,6 +40,9 @@ type Status struct {
 	Estimate      time.Duration
 	EstimateShort time.Duration
 	PowerOnHours  int64
+	// ExitBits holds the health bits of smartctl's exit status for this read:
+	// bit 3 (8, disk failing) and bit 4 (16, prefail attributes).
+	ExitBits int
 }
 
 // Smartctl starts, reads and aborts self-tests on one drive. dev is the
@@ -123,6 +126,9 @@ func checkDevice(dev string) error {
 // self-test log has errors. They do not make the output unusable.
 const fatalBits = 0x3
 
+// healthBits are the exit status bits that report the drive's health.
+const healthBits = 8 | 16
+
 // failed reports a smartctl exit status with a fatal bit set.
 func failed(exit int) bool { return exit&fatalBits != 0 }
 
@@ -165,20 +171,41 @@ func cut(s string, n int) string {
 	return s
 }
 
+// act runs a smartctl command that has no JSON output (-t, -X). With bit 2
+// set (a SMART command failed) the command only counts as done when its output
+// contains confirm: smartctl reports a refused test or a failed abort with the
+// same bit that a harmless failed log page gets.
+func (s ExecSmartctl) act(args []string, confirm string) error {
+	out, errb, exit, err := s.run(args...)
+	cmd := "smartctl " + strings.Join(args, " ")
+	if err != nil {
+		return &CommandError{Command: cmd, Exit: -1, Stderr: err.Error()}
+	}
+	text := string(errb)
+	if text == "" {
+		text = string(out)
+	}
+	if failed(exit) || (exit&0x4 != 0 && !strings.Contains(strings.ToLower(string(out)+"\n"+string(errb)), confirm)) {
+		if notSupported(string(out) + "\n" + string(errb)) {
+			return ErrNotSupported
+		}
+		return &CommandError{Command: cmd, Exit: exit, Stderr: cut(text, 1000)}
+	}
+	return nil
+}
+
 func (s ExecSmartctl) Start(dev, devType, kind string) error {
 	if err := checkDevice(dev); err != nil {
 		return err
 	}
-	_, _, err := s.call(devArgs(dev, devType, "-t", kind))
-	return err
+	return s.act(devArgs(dev, devType, "-t", kind), "has begun")
 }
 
 func (s ExecSmartctl) Abort(dev, devType string) error {
 	if err := checkDevice(dev); err != nil {
 		return err
 	}
-	_, _, err := s.call(devArgs(dev, devType, "-X"))
-	return err
+	return s.act(devArgs(dev, devType, "-X"), "aborted")
 }
 
 func (s ExecSmartctl) Status(dev, devType string) (Status, error) {
@@ -186,11 +213,13 @@ func (s ExecSmartctl) Status(dev, devType string) (Status, error) {
 		return Status{}, err
 	}
 	// -A is needed for power_on_time; without it the lifetime hours are absent.
-	out, _, err := s.call(devArgs(dev, devType, "--json", "-c", "-A", "-l", "selftest"))
+	out, bits, err := s.call(devArgs(dev, devType, "--json", "-c", "-A", "-l", "selftest"))
 	if err != nil {
 		return Status{}, err
 	}
-	return parseStatus(out)
+	st, err := parseStatus(out)
+	st.ExitBits = bits & healthBits
+	return st, err
 }
 
 func (s ExecSmartctl) Report(dev, devType string) (json.RawMessage, int, error) {

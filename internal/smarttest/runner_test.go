@@ -90,6 +90,7 @@ type fakeDrive struct {
 	startErr     error
 	statusErr    error
 	notSupported bool
+	statusBits   int
 	started      int
 }
 
@@ -139,7 +140,7 @@ func (c *fakeCtl) Status(dev, _ string) (Status, error) {
 		return Status{}, ErrNotSupported
 	}
 	return Status{InProgress: d.inProgress, Remaining: d.remaining, LogEntries: append([]LogEntry(nil), d.log...),
-		Estimate: d.estimate, EstimateShort: d.estimate, PowerOnHours: d.hours}, nil
+		Estimate: d.estimate, EstimateShort: d.estimate, PowerOnHours: d.hours, ExitBits: d.statusBits}, nil
 }
 
 func (c *fakeCtl) Abort(dev, _ string) error {
@@ -1056,7 +1057,7 @@ func TestExecSmartctlCommands(t *testing.T) {
 	if !errors.As(err, &ce) || ce.Exit != 2 || !strings.Contains(ce.Stderr, "failed") {
 		t.Fatalf("err = %v", err)
 	}
-	exit, stderr = 1, "Self-test not supported on this device"
+	exit, stderr = 4, "Self-test not supported on this device"
 	if err := s.Start("sda", "", "long"); !errors.Is(err, ErrNotSupported) {
 		t.Fatalf("err = %v", err)
 	}
