@@ -50,6 +50,12 @@ func main() {
 		log.Fatal("missing -c/--config")
 	}
 
+	// A subcommand run from a shell has no systemd EnvironmentFile; read it
+	// here, before the config expands its ${VAR} references.
+	if flag.NArg() > 0 && readsEnvFile(flag.Arg(0)) {
+		loadEnvFile(serviceEnvFile)
+	}
+
 	// Hash the file before loading it, so an edit that lands in between shows
 	// as a change rather than going unnoticed.
 	loadedRaw, _ := os.ReadFile(*cfgPath)
