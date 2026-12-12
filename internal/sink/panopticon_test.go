@@ -450,11 +450,11 @@ func TestPanopticonSmartHooksOnConnect(t *testing.T) {
 		defer mu.Unlock()
 		return manifestCalls == 1
 	})
-	// The connect handler subscribes before or after the manifest; give a
-	// subscription that never comes time to show itself with a round trip.
-	if err := PublishOnce(sc, "server-status-host2-cli", "server-status/host2/sentinel", []byte("x"), false); err != nil {
-		t.Fatal(err)
-	}
+	// The handler subscribes to cmd/+ after the maintenance topic would have
+	// been subscribed, so once that shows the handler is past it.
+	waitFor(t, "cmd subscription of the second node", func() bool {
+		return len(srv.Topics.Subscribers("server-status/host2/cmd/x").Subscriptions) > 0
+	})
 	if n := len(srv.Topics.Subscribers(panopticon.MaintenanceTopic("server-status", "host2")).Subscriptions); n != 0 {
 		t.Fatalf("%d subscriptions on the maintenance topic of a node without the hook", n)
 	}

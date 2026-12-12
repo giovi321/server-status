@@ -3,6 +3,7 @@ package smarttest
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1023,38 +1024,128 @@ func TestUnreadableReportFileMarksReportLost(t *testing.T) {
 	}
 }
 
-// The directory holds one file per component: the newest result wins, the
-// older one is not published later.
+// Every unpublished result is kept and sent oldest first: a failure followed
+// by a pass of the same disk reaches Panopticon as both.
 func TestResultFilesBoundedPerComponent(t *testing.T) {
 	dir := t.TempDir()
 	ph, _ := newFilePubHarness(t, dir)
 	ph.out.setUp(false)
-	ph.runToFinish(t)
+	ph.pub.Tick(t0)
+	ph.ctl.end("S1", "failed", 1010, nil)
+	ph.pub.Tick(t0.Add(time.Minute))
+	ph.ctl.end("S2", "passed", 1020, nil)
+	ph.pub.Tick(t0.Add(2 * time.Minute))
 	next := time.Date(2027, time.January, 1, 1, 0, 0, 0, time.UTC)
 	ph.pub.Tick(next)
-	ph.ctl.end("S1", "failed", 1100, nil)
+	ph.ctl.end("S1", "passed", 1100, nil)
 	ph.pub.Tick(next.Add(time.Minute))
 	ph.ctl.end("S2", "passed", 1110, nil)
 	ph.pub.Tick(next.Add(2 * time.Minute))
 
 	files, _ := filepath.Glob(filepath.Join(dir, "smart-results", "*.json"))
-	if len(files) != 2 {
+	if len(files) != 4 {
 		t.Fatalf("files %v", files)
 	}
-	left := ph.res.Unpublished()
-	if len(left) != 2 {
+	if left := ph.res.Unpublished(); len(left) != 4 {
 		t.Fatalf("unpublished %+v", left)
 	}
 	ph.out.setUp(true)
 	ph.pub.Tick(next.Add(3 * time.Minute))
-	res := ph.out.of("result")
-	if len(res) != 2 {
-		t.Fatalf("results %+v", res)
-	}
-	for _, r := range res {
-		if r.Component == "disk-s1" && decodeMap(t, r.Body)["result"] != "failed" {
-			t.Fatalf("an older result was published for disk-s1: %s", r.Body)
+	var s1 []string
+	for _, r := range ph.out.of("result") {
+		if r.Component == "disk-s1" {
+			s1 = append(s1, decodeMap(t, r.Body)["result"].(string))
 		}
+	}
+	if !reflect.DeepEqual(s1, []string{"failed", "passed"}) {
+		t.Fatalf("disk-s1 results published %v, want failed then passed", s1)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "smart-results", "*.json")); len(left) != 0 {
+		t.Fatalf("files left after publishing: %v", left)
+	}
+}
+
+// keepAt keeps a result of disk-s1 that ended n minutes after t0.
+func keepAt(ph *pubHarness, n int, result string) {
+	r := goldenResult()
+	r.Component, r.Result = "disk-s1", result
+	r.Ended = t0.Add(time.Duration(n) * time.Minute)
+	ph.pub.mu.Lock()
+	ph.pub.keep(r.Ended, Event{Kind: "test_finished", At: r.Ended, Result: &r})
+	ph.pub.mu.Unlock()
+}
+
+func keptResults(ph *pubHarness) []string {
+	var out []string
+	for _, r := range ph.res.Unpublished() {
+		out = append(out, fmt.Sprintf("%d:%s", int(r.Ended.Sub(t0)/time.Minute), r.Result))
+	}
+	return out
+}
+
+// At most 4 results are kept per component. The oldest passed one goes first,
+// so a failure survives; each eviction is logged and only its file goes.
+func TestUnpublishedCapKeepsFailures(t *testing.T) {
+	dir := t.TempDir()
+	ph, _ := newFilePubHarness(t, dir)
+	ph.out.setUp(false)
+	keepAt(ph, 1, "failed")
+	for n := 2; n <= 6; n++ {
+		keepAt(ph, n, "passed")
+	}
+	want := []string{"1:failed", "4:passed", "5:passed", "6:passed"}
+	if got := keptResults(ph); !reflect.DeepEqual(got, want) {
+		t.Fatalf("kept %v, want %v", got, want)
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "smart-results", "disk-s1-*.json"))
+	if len(files) != 4 {
+		t.Fatalf("files %v", files)
+	}
+	var evictions int
+	for _, l := range ph.log {
+		if strings.Contains(l, "evicted") && strings.Contains(l, "disk-s1") {
+			evictions++
+		}
+	}
+	if evictions != 2 {
+		t.Fatalf("%d eviction log lines, want 2: %q", evictions, ph.log)
+	}
+}
+
+// With no passed result among them, the oldest goes.
+func TestUnpublishedCapEvictsOldestWhenAllFailed(t *testing.T) {
+	ph, _ := newFilePubHarness(t, t.TempDir())
+	ph.out.setUp(false)
+	for n := 1; n <= 5; n++ {
+		keepAt(ph, n, "failed")
+	}
+	want := []string{"2:failed", "3:failed", "4:failed", "5:failed"}
+	if got := keptResults(ph); !reflect.DeepEqual(got, want) {
+		t.Fatalf("kept %v, want %v", got, want)
+	}
+}
+
+// The first flush removes files no kept result refers to: a temp file of a
+// crashed write and a payload whose state entry is gone.
+func TestFirstFlushSweepsOrphanFiles(t *testing.T) {
+	dir := t.TempDir()
+	rd := filepath.Join(dir, "smart-results")
+	if err := os.MkdirAll(rd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"result-123.tmp", "disk-s9-5.json"} {
+		if err := os.WriteFile(filepath.Join(rd, n), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ph, _ := newFilePubHarness(t, dir)
+	ph.out.setUp(false)
+	ph.pub.Tick(t0)
+	ph.ctl.end("S1", "passed", 1010, nil)
+	ph.pub.Tick(t0.Add(time.Minute))
+	ents, _ := os.ReadDir(rd)
+	if len(ents) != 1 || !strings.HasPrefix(ents[0].Name(), "disk-s1-") {
+		t.Fatalf("directory after the sweep: %v", ents)
 	}
 }
 

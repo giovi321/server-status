@@ -425,6 +425,7 @@ type Publisher struct {
 	lastState []byte            // state payload as last published, without its timestamp
 	bodies    map[string][]byte // result payloads not published yet, by resultKey
 	pubErr    string            // a publisher failure, shown as last_error until a clean run ends
+	swept     bool              // orphan files in ResultsDir were removed
 	runFault  bool              // a fault happened in the current run: its end does not clear pubErr
 }
 
@@ -519,7 +520,8 @@ func (p *Publisher) report(ev Event) {
 }
 
 // fault reports a failure of the publisher itself and shows it as last_error
-// until a run ends clean. The same failure is reported once until then. The runner's own failures are in its state already.
+// until a run ends clean. The same failure is reported once until then.
+// The runner's own failures are in its state already.
 func (p *Publisher) fault(now time.Time, stage, component string, err error) {
 	ev := Event{Kind: "runner_error", At: now, Stage: stage, Component: component, Stderr: cut(err.Error(), 1000)}
 	msg := stage + ": " + err.Error()
@@ -557,12 +559,17 @@ func resultKey(r Result) string {
 	return fmt.Sprintf("%s|%d", r.Component, r.Ended.UnixNano())
 }
 
+// MaxUnpublishedPerComponent bounds the results kept for one disk while the
+// broker is away: at most 4 payloads of 64 KiB.
+const MaxUnpublishedPerComponent = 4
+
 // keep records a finished disk's result as not published yet and saves it
 // with the state, so a restart or a broker outage does not lose it. The built
-// payload, report included, is stored in ResultsDir next to it. A newer
-// result of a component replaces an older one that was never published: the
-// result topic is retained per component, so the older one would only be
-// overwritten. It returns false when the payload could not be built.
+// payload, report included, is stored in ResultsDir next to it. Every
+// unpublished result is kept, oldest first, up to MaxUnpublishedPerComponent
+// per component: beyond that the oldest passed result goes first, else the
+// oldest, and each eviction is logged. It returns false when the payload
+// could not be built.
 func (p *Publisher) keep(now time.Time, ev Event) bool {
 	if p.Out == nil {
 		return true
@@ -582,21 +589,40 @@ func (p *Publisher) keep(now time.Time, ev Event) bool {
 			return false
 		}
 	}
-	kept := p.Store.Unpublished()
-	next := make([]Result, 0, len(kept)+1)
-	for _, k := range kept {
-		if k.Component == res.Component {
-			delete(p.bodies, resultKey(k))
-			continue
-		}
-		next = append(next, k)
-	}
-	p.dropBodyFiles(res.Component)
 	p.bodies[resultKey(res)] = body
 	if err := p.writeBody(res, body); err != nil {
 		p.log("server-status smart-tests: runner_error stage=result stderr=" + fmt.Sprintf("%q", cut(err.Error(), 1000)))
 	}
-	p.Store.SetUnpublished(append(next, res))
+	next := append(p.Store.Unpublished(), res)
+	for {
+		n, oldest, oldestPassed := 0, -1, -1
+		for i, k := range next {
+			if k.Component != res.Component {
+				continue
+			}
+			n++
+			if oldest < 0 {
+				oldest = i
+			}
+			if oldestPassed < 0 && k.Result == ResultPassed {
+				oldestPassed = i
+			}
+		}
+		if n <= MaxUnpublishedPerComponent {
+			break
+		}
+		idx := oldest
+		if oldestPassed >= 0 {
+			idx = oldestPassed
+		}
+		gone := next[idx]
+		next = append(next[:idx:idx], next[idx+1:]...)
+		delete(p.bodies, resultKey(gone))
+		p.removeBody(gone)
+		p.log(fmt.Sprintf("server-status smart-tests: evicted unpublished %s result of %s (ended %s): more than %d kept",
+			gone.Result, gone.Component, stamp(gone.Ended), MaxUnpublishedPerComponent))
+	}
+	p.Store.SetUnpublished(next)
 	if err := p.Store.Save(p.Runner.State()); err != nil {
 		p.log("server-status smart-tests: runner_error stage=state stderr=" + fmt.Sprintf("%q", cut(err.Error(), 1000)))
 	}
@@ -612,6 +638,10 @@ func (p *Publisher) flush(now time.Time) {
 		return
 	}
 	kept := p.Store.Unpublished()
+	if !p.swept {
+		p.swept = true
+		p.sweepOrphans(kept)
+	}
 	if len(kept) == 0 {
 		return
 	}
@@ -734,27 +764,28 @@ func (p *Publisher) removeBody(r Result) {
 	}
 }
 
-// dropBodyFiles removes every stored payload of a component, so the
-// directory holds at most one file per component.
-func (p *Publisher) dropBodyFiles(component string) {
+// sweepOrphans removes what no kept result refers to: temp files of a write
+// that crashed and payload files whose state entry is gone.
+func (p *Publisher) sweepOrphans(kept []Result) {
 	if p.ResultsDir == "" {
 		return
 	}
-	prefix := fileComponent(component) + "-"
 	ents, err := os.ReadDir(p.ResultsDir)
 	if err != nil {
 		return
 	}
+	used := map[string]bool{}
+	for _, r := range kept {
+		used[filepath.Base(p.bodyFile(r))] = true
+	}
 	for _, e := range ents {
 		n := e.Name()
-		if !strings.HasPrefix(n, prefix) || !strings.HasSuffix(n, ".json") {
+		if e.IsDir() || used[n] {
 			continue
 		}
-		digits := strings.TrimSuffix(strings.TrimPrefix(n, prefix), ".json")
-		if digits == "" || strings.Trim(digits, "0123456789") != "" {
-			continue
+		if (strings.HasPrefix(n, "result-") && strings.HasSuffix(n, ".tmp")) || strings.HasSuffix(n, ".json") {
+			os.Remove(filepath.Join(p.ResultsDir, n))
 		}
-		os.Remove(filepath.Join(p.ResultsDir, n))
 	}
 }
 
