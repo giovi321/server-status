@@ -59,12 +59,19 @@ type Source interface {
 
 // Result is the outcome of one disk in one run.
 type Result struct {
-	Component, Device, Serial, Model, Type, Result, Detail string
-	Groups                                                 []string
-	Started, Ended                                         time.Time
-	LBAFirstError                                          *int64
-	PowerOnHours                                           int64
-	Retries                                                int
+	Component     string    `json:"component"`
+	Device        string    `json:"device"`
+	Serial        string    `json:"serial"`
+	Model         string    `json:"model"`
+	Type          string    `json:"type"`
+	Result        string    `json:"result"`
+	Detail        string    `json:"detail"`
+	Groups        []string  `json:"groups"`
+	Started       time.Time `json:"started"`
+	Ended         time.Time `json:"ended"`
+	LBAFirstError *int64    `json:"lba_first_error"`
+	PowerOnHours  int64     `json:"power_on_hours"`
+	Retries       int       `json:"retries"`
 }
 
 // Event is something the runner reports. Kind is one of run_started,
@@ -94,49 +101,49 @@ type Event struct {
 
 // RunDisk is one disk of a run.
 type RunDisk struct {
-	Component  string
-	Serial     string
-	WWN        string
-	Device     string
-	Model      string
-	Groups     []string
-	State      string
-	Reason     string
-	Foreign    bool // a test started by hand is running; not ours
-	Progress   int
-	Started    time.Time
-	StartHours int64
+	Component  string    `json:"component"`
+	Serial     string    `json:"serial"`
+	WWN        string    `json:"wwn"`
+	Device     string    `json:"device"`
+	Model      string    `json:"model"`
+	Groups     []string  `json:"groups"`
+	State      string    `json:"state"`
+	Reason     string    `json:"reason"`
+	Foreign    bool      `json:"foreign"` // a test started by hand is running; not ours
+	Progress   int       `json:"progress"`
+	Started    time.Time `json:"started"`
+	StartHours int64     `json:"start_hours"`
 	// StartEntry is the newest self-test log entry when the test started. A
 	// test counts as finished only when the log has a different newest entry.
-	StartEntry *LogEntry
-	Deadline   time.Time
-	Retries    int
-	RetryAt    time.Time
-	LastPoll   time.Time
-	Result     string
-	Detail     string
-	Ended      time.Time
+	StartEntry *LogEntry `json:"start_entry"`
+	Deadline   time.Time `json:"deadline"`
+	Retries    int       `json:"retries"`
+	RetryAt    time.Time `json:"retry_at"`
+	LastPoll   time.Time `json:"last_poll"`
+	Result     string    `json:"result"`
+	Detail     string    `json:"detail"`
+	Ended      time.Time `json:"ended"`
 }
 
 // Run is a queue of disks, kept in the state so a restart carries on.
 type Run struct {
-	ID        string
-	Type      string
-	Started   time.Time
-	Scheduled bool
-	State     string
-	Disks     []RunDisk
-	Unmatched []string
-	HadError  bool
+	ID        string    `json:"id"`
+	Type      string    `json:"type"`
+	Started   time.Time `json:"started"`
+	Scheduled bool      `json:"scheduled"`
+	State     string    `json:"state"`
+	Disks     []RunDisk `json:"disks"`
+	Unmatched []string  `json:"unmatched"`
+	HadError  bool      `json:"had_error"`
 }
 
 // State is everything the runner persists.
 type State struct {
 	// LastScheduledStart is when the last scheduled run started. It decides
 	// whether the current window already ran.
-	LastScheduledStart time.Time
-	Run                *Run
-	LastError          string
+	LastScheduledStart time.Time `json:"last_scheduled_start"`
+	Run                *Run      `json:"run"`
+	LastError          string    `json:"last_error"`
 }
 
 // Store persists the runner state.

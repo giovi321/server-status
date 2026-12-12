@@ -1,10 +1,14 @@
 package smarttest
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -21,7 +25,8 @@ func sampleState() RunState {
 				Disks: []RunDisk{
 					{Component: "disk-s1", Serial: "S1", WWN: "0x5000s1", Device: "sda", Model: "EXAMPLE HDD",
 						Groups: []string{"md0"}, State: StateTesting, Started: t0, StartHours: 1000,
-						Deadline: t0.Add(80 * time.Minute), Progress: 40, Retries: 1},
+						Deadline: t0.Add(80 * time.Minute), Progress: 40, Retries: 1,
+						StartEntry: &LogEntry{Type: "long", Status: "passed", Hours: 400, LBA: &lba, Detail: "Completed without error"}},
 					{Component: "disk-s2", Serial: "S2", Device: "sdb", Groups: []string{"md0"},
 						State: StateWaiting, Reason: ReasonGroup, Foreign: true},
 				},
@@ -140,7 +145,7 @@ func TestResumeKeepsLastScheduledStart(t *testing.T) {
 	if evs := r1.Step(t0.Add(15 * time.Minute)); len(ofKind(evs, "run_finished")) != 1 {
 		t.Fatalf("setup: %v", kinds(evs))
 	}
-	// A restart inside the same window neither repeats the run.
+	// A restart inside the same window does not repeat the run.
 	r2 := fileRunner(t, dir, h)
 	if !r2.State().LastScheduledStart.Equal(t0) {
 		t.Fatalf("last scheduled start = %v", r2.State().LastScheduledStart)
@@ -186,8 +191,8 @@ func TestUnwritableStateIsRunnerError(t *testing.T) {
 	evs := r.Step(t0)
 	// The unreadable dir is reported at load, the failed write at save.
 	re := ofKind(evs, "runner_error")
-	if len(re) == 0 {
-		t.Fatalf("events = %+v", evs)
+	if len(re) != 2 {
+		t.Fatalf("runner errors = %+v, want the load error and the write error", re)
 	}
 	for _, e := range re {
 		if e.Stage != "state" {
@@ -216,8 +221,8 @@ func TestCorruptStateReportedAndReplaced(t *testing.T) {
 		t.Fatalf("events = %+v", evs)
 	}
 	// Fresh start, and the bad file is kept aside for inspection.
-	if _, err := os.Stat(filepath.Join(dir, StateFile+".corrupt")); err != nil {
-		t.Fatalf("corrupt file not kept: %v", err)
+	if kept, _ := filepath.Glob(filepath.Join(dir, StateFile+".corrupt-*")); len(kept) != 1 {
+		t.Fatalf("corrupt file not kept: %v", kept)
 	}
 	st, ok, err := LoadState(dir)
 	if err != nil || !ok || st.Run == nil {
@@ -229,7 +234,7 @@ func TestFileStoreKeepsUnpublished(t *testing.T) {
 	dir := t.TempDir()
 	fs := &FileStore{Dir: dir}
 	want := sampleState().Unpublished
-	fs.Unpublished = want
+	fs.SetUnpublished(want)
 	if err := fs.Save(State{}); err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +242,156 @@ func TestFileStoreKeepsUnpublished(t *testing.T) {
 	if _, err := fs2.Load(); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(fs2.Unpublished, want) {
-		t.Fatalf("unpublished = %+v", fs2.Unpublished)
+	if got := fs2.Unpublished(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("unpublished = %+v", got)
 	}
+}
+
+// A state path that exists but cannot be read as a file (here a directory,
+// EISDIR) is set aside, never overwritten.
+func TestUnreadableStateIsSetAsideNotClobbered(t *testing.T) {
+	dir := t.TempDir()
+	orig := filepath.Join(dir, StateFile)
+	if err := os.MkdirAll(orig, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orig, "marker"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := mirror2(t, nil)
+	r := fileRunner(t, dir, h)
+	evs := r.Step(t0)
+	if re := ofKind(evs, "runner_error"); len(re) != 1 || re[0].Stage != "state" {
+		t.Fatalf("events = %+v", evs)
+	}
+	kept, _ := filepath.Glob(orig + ".corrupt-*")
+	if len(kept) != 1 {
+		t.Fatalf("set-aside copies = %v", kept)
+	}
+	if data, err := os.ReadFile(filepath.Join(kept[0], "marker")); err != nil || string(data) != "keep" {
+		t.Fatalf("original content lost: %q %v", data, err)
+	}
+	if st, ok, err := LoadState(dir); err != nil || !ok || st.Run == nil {
+		t.Fatalf("new state not written: ok=%v err=%v", ok, err)
+	}
+}
+
+// When the unread file cannot be set aside, Save leaves it untouched until a
+// Load succeeds.
+func TestSaveRefusesWhileUnreadFileIsInPlace(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, StateFile)
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fs := &FileStore{Dir: dir, rename: func(string, string) error { return errors.New("read-only") }}
+	if _, err := fs.Load(); err == nil {
+		t.Fatal("load of an unusable file succeeded")
+	}
+	if err := fs.Save(State{LastError: "x"}); err == nil {
+		t.Fatal("Save overwrote a file that was never read")
+	}
+	if data, _ := os.ReadFile(path); string(data) != "{not json" {
+		t.Fatalf("file changed: %q", data)
+	}
+	// Once it is gone a Load succeeds and saving resumes.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.Save(State{}); err != nil {
+		t.Fatalf("Save after a good Load: %v", err)
+	}
+}
+
+// Two corruptions keep two copies.
+func TestSetAsideKeepsEarlierCopies(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, StateFile)
+	now := t0
+	fs := &FileStore{Dir: dir, Now: func() time.Time { return now }}
+	for i, body := range []string{"{first", "{second", "{third"} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 {
+			now = now.Add(time.Hour)
+		}
+		if _, err := fs.Load(); err == nil {
+			t.Fatal("load of a corrupt file succeeded")
+		}
+	}
+	kept, _ := filepath.Glob(path + ".corrupt-*")
+	if len(kept) != 3 {
+		t.Fatalf("copies = %v, want 3 (same second included)", kept)
+	}
+	seen := map[string]bool{}
+	for _, k := range kept {
+		data, _ := os.ReadFile(k)
+		seen[string(data)] = true
+	}
+	if len(seen) != 3 {
+		t.Fatalf("copies share content: %v", seen)
+	}
+}
+
+// The v1 file uses snake_case keys all through, runner types included.
+func TestStateFileKeysAreSnakeCase(t *testing.T) {
+	dir := t.TempDir()
+	if err := SaveState(dir, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, StateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generic any
+	if err := json.Unmarshal(data, &generic); err != nil {
+		t.Fatal(err)
+	}
+	good := regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, c := range x {
+				if !good.MatchString(k) {
+					t.Errorf("key %q at %s is not snake_case", k, path)
+				}
+				walk(path+"."+k, c)
+			}
+		case []any:
+			for _, c := range x {
+				walk(path+"[]", c)
+			}
+		}
+	}
+	walk("$", generic)
+	for _, k := range []string{"last_scheduled_start", "run", "last_error", "unpublished", "version"} {
+		if !strings.Contains(string(data), `"`+k+`"`) {
+			t.Errorf("key %q missing", k)
+		}
+	}
+}
+
+func TestFileStoreConcurrentUse(t *testing.T) {
+	fs := &FileStore{Dir: t.TempDir()}
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				fs.SetUnpublished([]Result{{Serial: "S1"}})
+				_ = fs.Unpublished()
+				if err := fs.Save(State{}); err != nil {
+					t.Error(err)
+				}
+				_, _ = fs.Load()
+			}
+		}(i)
+	}
+	wg.Wait()
 }

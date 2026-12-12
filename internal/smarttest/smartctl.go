@@ -21,11 +21,11 @@ var ErrNotSupported = errors.New("self-test not supported")
 // Type is "short" or "long". Status is "passed", "failed" or "aborted".
 // Hours is the drive's lifetime hours when the test ended.
 type LogEntry struct {
-	Type   string
-	Status string
-	Hours  int64
-	LBA    *int64
-	Detail string
+	Type   string `json:"type"`
+	Status string `json:"status"`
+	Hours  int64  `json:"hours"`
+	LBA    *int64 `json:"lba"`
+	Detail string `json:"detail"`
 }
 
 // Status is what one smartctl status read says about a drive.
