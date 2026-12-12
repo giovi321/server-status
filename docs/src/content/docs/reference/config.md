@@ -19,6 +19,8 @@ The config is a single YAML file passed with `-c`. Any `${VAR}` is expanded from
 | `control` | object | (none) | The inbound control surface (see below) |
 | `update` | object | defaults below | Self-update source (see below) |
 | `rsnapshot` | object | defaults below | Rsnapshot backup monitoring (see below) |
+| `state_dir` | string | `/var/lib/server-status` | Directory for the agent's own state files. Today it holds the SMART self-test run state and unpublished results (see [SMART self-tests](../../metrics/smart-tests/)). The systemd unit creates it through `StateDirectory=server-status` |
+| `smart_tests` | object | off | Scheduled SMART self-tests (see below) |
 | `panopticon` | object | off | Opt-in agent contract for the Panopticon monitoring core: `enabled`, `kind`, `address`, `tags`, `doc`, `container_labels`. See [Panopticon integration](../../integrations/panopticon/) |
 
 ## Sinks
@@ -97,6 +99,47 @@ rsnapshot:
 
 Durations use Go syntax (`12h`, `90m`). An empty, invalid, or non-positive `stuck_after` or `margin` falls back to its default; an invalid `max_age` value is dropped, so that interval keeps the cron-derived bound.
 
+## SMART self-tests
+
+```yaml
+smart_tests:
+  enabled: true
+  type: long
+  schedule:
+    every: monthly
+    day: 15
+    window: "01:00-05:00"
+  disks: all
+  exclude: []
+  max_parallel: 0
+  stagger: 30s
+  poll_interval: 10m
+  run_limit: 7d
+```
+
+The block is off unless `enabled: true`. An absent block, or a block without `enabled: true`, runs nothing, publishes no topic and adds no manifest feature, so an upgrade changes nothing on a host that does not set it. The whole block is still validated when it is present, also with `enabled: false`. How a run works is on [SMART self-tests](../../metrics/smart-tests/).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `smart_tests.enabled` | bool | `false` | Run scheduled self-tests |
+| `smart_tests.type` | string | `long` | `long` or `short` |
+| `smart_tests.schedule.every` | string | `monthly` | `monthly` or `weekly` |
+| `smart_tests.schedule.day` | string | `1` (monthly), `sun` (weekly) | Monthly: day of the month, 1 to 28. Weekly: `mon`, `tue`, `wed`, `thu`, `fri`, `sat` or `sun` |
+| `smart_tests.schedule.window` | string | `01:00-05:00` | Local time of the agent's host, `HH:MM-HH:MM`. A run starts only inside it. A window that crosses midnight (`22:00-02:30`) belongs to the day it starts on. Start and end must differ |
+| `smart_tests.disks` | string | `all` | `all` tests every disk the SMART collector publishes. `arrays` tests the current members of the listed arrays and pools |
+| `smart_tests.arrays` | list | (none) | With `disks: arrays`: md names (`md0`) or ZFS pool names (`tank`). Required and non-empty in that mode. A name that matches nothing is reported by `smart-tests plan` |
+| `smart_tests.exclude` | list | (none) | Serials or WWNs that are never tested |
+| `smart_tests.max_parallel` | int | `0` | Cap on disks under test at once. `0` means no cap beyond the group rule |
+| `smart_tests.stagger` | duration | `30s` | Gap between two test starts on this host |
+| `smart_tests.poll_interval` | duration | `10m` | How often a running test is read |
+| `smart_tests.run_limit` | duration | `7d` | Disks not started this long after the run began are reported as `skipped` |
+
+`stagger`, `poll_interval` and `run_limit` accept Go durations (`30s`, `10m`, `36h`) and whole days with a `d` suffix (`7d`). They must be positive. The agent loads no config with an unknown `type`, `every` or `disks`, a day out of range, a window that does not parse, a negative `max_parallel`, or `disks: arrays` with an empty list.
+
+The default weekly day, `sun`, can fall on the first Sunday of the month, when Debian's `checkarray` runs md checks. The busy check covers that: a disk of an array that is checking waits until the check ends (see [SMART self-tests](../../metrics/smart-tests/#busy-checks)).
+
+The schedule is published in the `config` topic as `smart_tests` (durations as text, for example `7d`, `30s`, `10m`), so Panopticon can show it.
+
 ## Full example
 
 ```yaml
@@ -138,4 +181,8 @@ rsnapshot:
 disks:
   "WD-WCC4N7XXXXXX": data-1
 smart_attributes: curated
+
+state_dir: /var/lib/server-status
+smart_tests:
+  enabled: false
 ```

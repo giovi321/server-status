@@ -17,6 +17,7 @@ Everything on this page is off by default. Without a `panopticon` section in the
 | Containers | `<base>/<node>/panopticon/containers` | yes | Build one node per container and compose stack, with restart policy, restart count and exit code |
 | Storage layout | `<base>/<node>/panopticon/storage` | yes | Draw the disk, array, volume and mount graph of this host, and map each disk to its SMART component |
 | Config | `<base>/<node>/panopticon/config` | yes | Show the agent's effective config, secrets removed, and warn when the file on disk no longer matches what the agent loaded |
+| SMART self-tests | `<base>/<node>/panopticon/smart/result/<component>`, `.../smart/event`, `.../smart/state` | result and state yes, event no | Show scheduled self-test results per disk, the run in progress and the next run. Only with `smart_tests.enabled` |
 | Refresh on demand | `<base>/<node>/cmd/refresh` (existing) | no | Ask for a fresh snapshot during triage or to confirm a recovery |
 | Issue detail | `.../attributes` (existing) | as `retain` | Show which units failed, which containers are listed, and so on |
 
@@ -88,7 +89,8 @@ Published retained on every broker (re)connect.
 - `interval` is seconds between publish cycles
 - `boot` is the host's boot time from `/proc/stat`; `started` is when this agent process started
 - `commands` lists what the [command topics](../../control/mqtt/) accept
-- `features` is optional and lists optional topics this agent publishes. `containers` is present when the containers topic is active, `storage` when the storage topic is active, and `config` when the config topic is active
+- `features` is optional and lists optional topics this agent publishes. `containers` is present when the containers topic is active, `storage` when the storage topic is active, `config` when the config topic is active, and `smart-tests` when `smart_tests.enabled` is true and `smartctl` is installed (the runner exists then). The schedule is not in the manifest: it is the `smart_tests` block of the `config` topic
+- `commands` also lists `smart-test-run` and `smart-test-abort` in the same case
 
 ### Lifecycle events
 
@@ -175,13 +177,16 @@ Available from v1.6.0. Published retained, only when the `panopticon` section is
     "control": {"http": {"enabled": false, "bind": "", "port": 0}},
     "update": {"repo": "giovi321/server-status", "check_interval_seconds": 21600},
     "rsnapshot": {"configs": [], "stuck_after": "12h", "margin": "8h"},
-    "panopticon": {"enabled": true, "kind": "host"}
+    "panopticon": {"enabled": true, "kind": "host"},
+    "smart_tests": {"enabled": true, "type": "long", "schedule": {"every": "monthly", "day": "15", "window": "01:00-05:00"}, "disks": "all", "max_parallel": 0, "stagger": "30s", "poll_interval": "10m", "run_limit": "7d"},
+    "state_dir": "/var/lib/server-status"
   },
   "flags": {"interval": "60s"}
 }
 ```
 
 - `config` is built field by field from an allowlist. Sink `username`, `password` and `token`, and `control.http.token`, are never published. A sink URL is published as scheme, host and port only, without user info, path, query and fragment; a URL that cannot be parsed is left out. Values are published after `${VAR}` expansion; keep secrets in `password`, `token` or a URL's user info, path or query, none of which is published
+- `smart_tests` is the schedule block with durations as text (`30s`, `10m`, `7d`); `arrays` and `exclude` appear only when set. Panopticon reads the schedule from here
 - `flags` carries the command-line values that shape behaviour. Today that is `interval`
 - `file_sha256` is the hash of the config file as the agent loaded it. The agent hashes the file every cycle. When the file on disk differs, it publishes again with `file_changed: true`, and again with `false` if the file returns to the loaded content. The agent has no reload, so a changed file takes effect after a restart
 - A payload with `v` above 1 is ignored as a whole
@@ -291,6 +296,14 @@ sudo server-status -c /etc/server-status/config.yaml maintenance off
 
 `--for` takes a duration (`30m`, `2h`) or a number of minutes and defaults to 1 hour. `--reason` is limited to 200 characters. The command publishes to every MQTT sink in the config on its own short-lived connection, with client id `server-status-<node>-cli` and no last will, so it neither displaces the running agent nor marks the host offline. It refuses to run when the `panopticon` section is not enabled.
 
+## SMART self-tests
+
+Available from v1.7.0, off unless `smart_tests.enabled` is true. The agent starts self-tests on a schedule and publishes three topics: a retained result per disk, live run events and a retained run state. Layouts are in [MQTT topics](../../reference/topics/#smart-self-tests); how a run is ordered, gated and timed is on [SMART self-tests](../../metrics/smart-tests/).
+
+Compatibility: an agent without this feature sends no `smart` topics and has no `smart-tests` in `features`. A Panopticon that does not know the topics ignores them, as it ignores unknown manifest fields. The topic version is 1; a breaking change raises `v`. With the `panopticon` section off the tests still run and the Home Assistant self-test sensors show the outcome.
+
+The commands `smart-test-run` and `smart-test-abort` are listed in the manifest only when the runner exists. See [MQTT commands](../../control/mqtt/#smart-self-test-commands).
+
 ## Refresh on demand
 
 Panopticon publishes `1` to `<base>/<node>/cmd/refresh`, the same command the Home Assistant Refresh button sends. The agent runs a collect-and-publish cycle at once and answers on `.../cmd/refresh/result`. No configuration is needed; the command exists whether or not the integration is on.
@@ -301,7 +314,7 @@ Metrics whose detail does not fit a state publish it on their `attributes` topic
 
 ## Clean uninstall
 
-With the integration on, `--purge` also clears the retained manifest, maintenance, containers, storage and config topics. See [Clean uninstall](../../reliability/purge/).
+With the integration on, `--purge` also clears the retained manifest, maintenance, containers, storage and config topics, and the retained SMART state topic and the result topics of the disks present at that moment. See [Clean uninstall](../../reliability/purge/).
 
 ## Panopticon
 

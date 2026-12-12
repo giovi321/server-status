@@ -67,6 +67,7 @@ export default defineConfig({
             { label: 'Collectors', link: '/metrics/collectors/' },
             { label: 'Metrics reference', link: '/metrics/reference/' },
             { label: 'Rsnapshot backups', link: '/metrics/rsnapshot/' },
+            { label: 'SMART self-tests', link: '/metrics/smart-tests/' },
           ],
         },
         {
