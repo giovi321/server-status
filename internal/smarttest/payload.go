@@ -55,23 +55,27 @@ type ArrayState struct {
 }
 
 type resultDoc struct {
-	V             int                        `json:"v"`
-	Run           string                     `json:"run"`
-	Component     string                     `json:"component"`
-	Device        string                     `json:"device"`
-	Serial        string                     `json:"serial"`
-	Model         string                     `json:"model"`
-	Groups        []string                   `json:"groups"`
-	Type          string                     `json:"type"`
-	Started       string                     `json:"started"`
-	Ended         string                     `json:"ended"`
-	Result        string                     `json:"result"`
-	Detail        string                     `json:"detail"`
-	LBAFirstError *int64                     `json:"lba_first_error"`
-	PowerOnHours  int64                      `json:"power_on_hours"`
-	Retries       int                        `json:"retries"`
-	Smartctl      map[string]json.RawMessage `json:"smartctl"`
-	Arrays        []ArrayState               `json:"arrays"`
+	V             int      `json:"v"`
+	Run           string   `json:"run"`
+	Component     string   `json:"component"`
+	Device        string   `json:"device"`
+	Serial        string   `json:"serial"`
+	Model         string   `json:"model"`
+	Groups        []string `json:"groups"`
+	Type          string   `json:"type"`
+	Started       string   `json:"started"`
+	Ended         string   `json:"ended"`
+	Result        string   `json:"result"`
+	Detail        string   `json:"detail"`
+	LBAFirstError *int64   `json:"lba_first_error"`
+	PowerOnHours  int64    `json:"power_on_hours"`
+	Retries       int      `json:"retries"`
+	// SmartctlExitBits is smartctl's exit status of the report, bits 2 to 7
+	// only; omitted when 0. Bit 3 (8, disk failing) and bit 4 (16, prefail
+	// attributes) are health signals for the reader.
+	SmartctlExitBits int                        `json:"smartctl_exit_bits,omitempty"`
+	Smartctl         map[string]json.RawMessage `json:"smartctl"`
+	Arrays           []ArrayState               `json:"arrays"`
 	// ReportLost is set when the smartctl report of the result was lost (the
 	// agent restarted and the stored payload was gone); smartctl is then
 	// empty and arrays are rebuilt from the live topology.
@@ -112,7 +116,7 @@ func resultPayload(r Result, report json.RawMessage, arrays []ArrayState, lost b
 	doc := resultDoc{V: panopticon.V, Run: r.Run, Component: r.Component, Device: r.Device, Serial: r.Serial,
 		Model: r.Model, Groups: append([]string{}, r.Groups...), Type: r.Type, Started: stamp(r.Started),
 		Ended: stamp(r.Ended), Result: r.Result, Detail: r.Detail, LBAFirstError: r.LBAFirstError,
-		PowerOnHours: r.PowerOnHours, Retries: r.Retries, Smartctl: map[string]json.RawMessage{},
+		PowerOnHours: r.PowerOnHours, Retries: r.Retries, SmartctlExitBits: r.ExitBits, Smartctl: map[string]json.RawMessage{},
 		Arrays: arrays, ReportLost: lost, At: stamp(r.Ended)}
 	if doc.Arrays == nil {
 		doc.Arrays = []ArrayState{}

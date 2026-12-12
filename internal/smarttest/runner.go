@@ -73,6 +73,9 @@ type Result struct {
 	LBAFirstError *int64    `json:"lba_first_error"`
 	PowerOnHours  int64     `json:"power_on_hours"`
 	Retries       int       `json:"retries"`
+	// ExitBits is the non-fatal part of smartctl's exit status for the report
+	// read after the test (bits 2 to 7); 0 when none is set.
+	ExitBits int `json:"exit_bits,omitempty"`
 }
 
 // Event is something the runner reports. Kind is one of run_started,
@@ -124,6 +127,9 @@ type RunDisk struct {
 	Result     string    `json:"result"`
 	Detail     string    `json:"detail"`
 	Ended      time.Time `json:"ended"`
+	// HealthBits are the smartctl health exit bits (8 and 16) seen on any
+	// status read of this disk during the run; they go into the result.
+	HealthBits int `json:"health_bits,omitempty"`
 }
 
 // Run is a queue of disks, kept in the state so a restart carries on.
@@ -452,17 +458,18 @@ func (r *Runner) conclude(now time.Time, run *Run, d *RunDisk, result, detail st
 	d.State, d.Result, d.Detail, d.Ended, d.Foreign = StateDone, result, detail, now, false
 	res := &Result{Run: run.ID, Component: d.Component, Device: d.Device, Serial: d.Serial, Model: d.Model, Type: run.Type,
 		Result: result, Detail: detail, Groups: d.Groups, Started: d.Started, Ended: now, LBAFirstError: lba,
-		PowerOnHours: hours, Retries: d.Retries}
+		PowerOnHours: hours, Retries: d.Retries, ExitBits: d.HealthBits}
 	ev := Event{Kind: "test_finished", At: now, Run: run.ID, Component: d.Component, Device: d.Device,
 		Type: run.Type, Outcome: result, Detail: detail, Result: res}
 	var evs []Event
 	if report && !d.Started.IsZero() && result != ResultError {
-		rep, err := r.ctl.Report(d.Device, r.devType(d.Device))
+		rep, bits, err := r.ctl.Report(d.Device, r.devType(d.Device))
 		if err != nil {
 			run.HadError = true
 			evs = append(evs, r.fail(now, "report", d.Component, err))
 		} else {
 			ev.Report = rep
+			res.ExitBits = bits | d.HealthBits
 		}
 	}
 	return append(evs, ev)

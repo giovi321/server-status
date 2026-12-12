@@ -1,0 +1,10 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {"version": [7, 3], "argv": ["smartctl", "--json", "-x", "/dev/sda"], "exit_status": 4},
+  "device": {"name": "/dev/sda", "info_name": "/dev/sda [SAT]", "type": "sat", "protocol": "ATA"},
+  "model_name": "EXAMPLE HDD",
+  "serial_number": "S1",
+  "firmware_version": "FW01",
+  "smart_status": {"passed": true},
+  "power_on_time": {"hours": 1000}
+}
