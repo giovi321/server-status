@@ -73,6 +73,9 @@ type Result struct {
 	LBAFirstError *int64    `json:"lba_first_error"`
 	PowerOnHours  int64     `json:"power_on_hours"`
 	Retries       int       `json:"retries"`
+	// ExitBits is the non-fatal part of smartctl's exit status for the report
+	// read after the test (bits 2 to 7); 0 when none is set.
+	ExitBits int `json:"exit_bits,omitempty"`
 }
 
 // Event is something the runner reports. Kind is one of run_started,
@@ -457,12 +460,13 @@ func (r *Runner) conclude(now time.Time, run *Run, d *RunDisk, result, detail st
 		Type: run.Type, Outcome: result, Detail: detail, Result: res}
 	var evs []Event
 	if report && !d.Started.IsZero() && result != ResultError {
-		rep, err := r.ctl.Report(d.Device, r.devType(d.Device))
+		rep, bits, err := r.ctl.Report(d.Device, r.devType(d.Device))
 		if err != nil {
 			run.HadError = true
 			evs = append(evs, r.fail(now, "report", d.Component, err))
 		} else {
 			ev.Report = rep
+			res.ExitBits = bits
 		}
 	}
 	return append(evs, ev)
