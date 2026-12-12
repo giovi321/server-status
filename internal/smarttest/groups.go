@@ -90,13 +90,45 @@ func Disks(p panopticon.StoragePayload, cfg config.SmartTestsConfig, smartDisks 
 		}
 	}
 
-	// Disks that only serve a pool as spare, log or cache.
+	// Leaf devices that serve a pool as spare, log or cache, and the leaves of
+	// each vdev, to tell a vdev made only of such devices.
 	auxiliary := map[string]bool{}
+	leavesOf := map[string][]panopticon.StorageZFSDevice{}
 	for _, z := range p.ZFSDevices {
 		switch z.Role {
 		case "spare", "log", "cache":
 			auxiliary[z.ID] = true
 		}
+		leavesOf[z.Vdev] = append(leavesOf[z.Vdev], z)
+	}
+	auxiliaryTop := func(id string) bool {
+		if auxiliary[id] {
+			return true
+		}
+		leaves := leavesOf[id]
+		if len(leaves) == 0 {
+			return false
+		}
+		for _, z := range leaves {
+			if !auxiliary[z.ID] {
+				return false
+			}
+		}
+		return true
+	}
+	// poolMembers returns the disks of a pool's data, special and dedup
+	// devices: the exclusion is decided per top-level child, so a disk that
+	// also carries a data partition stays in.
+	poolMembers := func(pool string) map[string]bool {
+		out := map[string]bool{}
+		seen := map[string]bool{}
+		for _, par := range byID[pool].Parents {
+			if auxiliaryTop(par) {
+				continue
+			}
+			disksUnder(par, seen, out)
+		}
+		return out
 	}
 
 	var wanted map[string]bool // nil: every published disk
@@ -114,10 +146,11 @@ func Disks(p panopticon.StoragePayload, cfg config.SmartTestsConfig, smartDisks 
 				unmatched = append(unmatched, name)
 				continue
 			}
-			for disk := range membersOf(id) {
-				if byID[id].Type == "zpool" && auxiliary[disk] {
-					continue
-				}
+			members := membersOf(id)
+			if byID[id].Type == "zpool" {
+				members = poolMembers(id)
+			}
+			for disk := range members {
 				wanted[disk] = true
 			}
 		}
@@ -169,7 +202,8 @@ func normWWN(s string) string {
 
 // TopologyError reports why p cannot be trusted to give every redundancy
 // group: devices not read, devices omitted by the size cap, md or zfs sources
-// missing, or a zfs leaf device that could not be resolved to a disk. A run
+// missing, or an ONLINE or DEGRADED zfs leaf device that could not be resolved to a disk
+// (a failed leaf is left out: it cannot be tested anyway). A run
 // must not start on such a topology, because a group could be missed and two
 // members of one array tested at once.
 func TopologyError(p panopticon.StoragePayload) error {
@@ -185,7 +219,7 @@ func TopologyError(p panopticon.StoragePayload) error {
 		}
 	}
 	for _, z := range p.ZFSDevices {
-		if z.ID == "" {
+		if z.ID == "" && (z.State == "ONLINE" || z.State == "DEGRADED") {
 			return fmt.Errorf("storage topology incomplete: zfs device %q not resolved", z.Path)
 		}
 	}

@@ -1,0 +1,13 @@
+{"v":1,"at":"2026-12-01T00:00:00Z","complete":true,"devices":[
+{"id":"sda","type":"disk","model":"Model A","serial":"ABC123","component":"disk-abc123"},
+{"id":"sdb","type":"disk","model":"Model A","serial":"DEF456","component":"disk-def456"},
+{"id":"sdc","type":"disk","model":"Model A","serial":"GHI789","component":"disk-ghi789"},
+{"id":"sdb3","type":"part","parents":["sdb"]},
+{"id":"sdc3","type":"part","parents":["sdc"]},
+{"id":"zfs:tank/mirror-1","type":"vdev","vdev":"mirror","parents":["sdb3","sdc3"],"zfs":{"state":"ONLINE"}},
+{"id":"zfs:tank","type":"zpool","parents":["sda","zfs:tank/mirror-1"],"zfs":{"state":"ONLINE"}}
+],"zfs_devices":[
+{"vdev":"zfs:tank","id":"sda","path":"/dev/disk/by-id/disk-a","state":"ONLINE"},
+{"vdev":"zfs:tank/mirror-1","id":"sdb3","path":"/dev/disk/by-id/disk-b-part3","state":"ONLINE","role":"log"},
+{"vdev":"zfs:tank/mirror-1","id":"sdc3","path":"/dev/disk/by-id/disk-c-part3","state":"ONLINE","role":"log"}
+]}

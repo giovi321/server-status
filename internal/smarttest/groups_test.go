@@ -147,6 +147,40 @@ func TestArraysPoolRoles(t *testing.T) {
 	}
 }
 
+func TestArraysLogOnPartition(t *testing.T) {
+	p := loadStorage(t, "zfs-log-partition.json")
+	cfg := config.SmartTestsConfig{Disks: "arrays", Arrays: []string{"tank"}}
+	got, _ := Disks(p, cfg, allDisks(p))
+	if d := devicesOf(got); !reflect.DeepEqual(d, []string{"sda"}) {
+		t.Fatalf("disks = %v", d)
+	}
+}
+
+func TestArraysLogMirror(t *testing.T) {
+	p := loadStorage(t, "zfs-log-mirror.json")
+	cfg := config.SmartTestsConfig{Disks: "arrays", Arrays: []string{"tank"}}
+	got, _ := Disks(p, cfg, allDisks(p))
+	if d := devicesOf(got); !reflect.DeepEqual(d, []string{"sda"}) {
+		t.Fatalf("disks = %v", d)
+	}
+}
+
+func TestArraysPartitionWithDataAndLog(t *testing.T) {
+	p := loadStorage(t, "zfs-log-partition.json")
+	for i := range p.Devices {
+		if p.Devices[i].ID == "zfs:tank" {
+			p.Devices[i].Parents = append(p.Devices[i].Parents, "nvme0n1p2")
+		}
+	}
+	p.Devices = append(p.Devices, panopticon.StorageDevice{ID: "nvme0n1p2", Type: "part", Parents: []string{"nvme0n1"}})
+	p.ZFSDevices = append(p.ZFSDevices, panopticon.StorageZFSDevice{Vdev: "zfs:tank", ID: "nvme0n1p2", Path: "/dev/disk/by-id/disk-n-part2", State: "ONLINE"})
+	cfg := config.SmartTestsConfig{Disks: "arrays", Arrays: []string{"tank"}}
+	got, _ := Disks(p, cfg, allDisks(p))
+	if d := devicesOf(got); !reflect.DeepEqual(d, []string{"nvme0n1", "sda"}) {
+		t.Fatalf("disks = %v", d)
+	}
+}
+
 func TestArraysUnmatched(t *testing.T) {
 	p := loadStorage(t, "two-arrays.json")
 	cfg := config.SmartTestsConfig{Disks: "arrays", Arrays: []string{"md1", "md9", "sda", "sda1"}}
@@ -197,7 +231,10 @@ func TestTopologyError(t *testing.T) {
 		"md missing":       func(p *panopticon.StoragePayload) { p.Missing = []string{"md"} },
 		"zfs missing":      func(p *panopticon.StoragePayload) { p.Missing = []string{"lsblk", "zfs"} },
 		"unresolved zfs leaf": func(p *panopticon.StoragePayload) {
-			p.ZFSDevices = append(p.ZFSDevices, panopticon.StorageZFSDevice{Vdev: "zfs:tank", Path: "/dev/disk/by-id/disk-x"})
+			p.ZFSDevices = append(p.ZFSDevices, panopticon.StorageZFSDevice{Vdev: "zfs:tank", Path: "/dev/disk/by-id/disk-x", State: "ONLINE"})
+		},
+		"unresolved degraded zfs leaf": func(p *panopticon.StoragePayload) {
+			p.ZFSDevices = append(p.ZFSDevices, panopticon.StorageZFSDevice{Vdev: "zfs:tank", Path: "/dev/disk/by-id/disk-x", State: "DEGRADED"})
 		},
 	}
 	for name, mut := range cases {
@@ -205,6 +242,14 @@ func TestTopologyError(t *testing.T) {
 		mut(&p)
 		if err := TopologyError(p); err == nil {
 			t.Errorf("%s: no error", name)
+		}
+	}
+	// a failed leaf that cannot be resolved is left out, not refused
+	for _, st := range []string{"UNAVAIL", "REMOVED", "FAULTED", "OFFLINE"} {
+		q := loadStorage(t, "zfs-mirror.json")
+		q.ZFSDevices = append(q.ZFSDevices, panopticon.StorageZFSDevice{Vdev: "zfs:tank", Path: "/dev/disk/by-id/disk-x", State: st})
+		if err := TopologyError(q); err != nil {
+			t.Errorf("%s leaf: %v", st, err)
 		}
 	}
 	// an unrelated missing source does not refuse
