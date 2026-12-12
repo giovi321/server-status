@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/giovi321/server-status/internal/config"
@@ -105,6 +106,9 @@ type RunDisk struct {
 	Progress   int
 	Started    time.Time
 	StartHours int64
+	// StartEntry is the newest self-test log entry when the test started. A
+	// test counts as finished only when the log has a different newest entry.
+	StartEntry *LogEntry
 	Deadline   time.Time
 	Retries    int
 	RetryAt    time.Time
@@ -144,14 +148,18 @@ type Store interface {
 // Runner runs the scheduled self-tests. It is driven by Step and holds no
 // goroutines or timers of its own.
 type Runner struct {
-	cfg     config.SmartTestsConfig
-	loc     *time.Location
-	src     Source
-	ctl     Smartctl
-	busy    Busy
-	store   Store
-	state   State
-	pending []Event
+	// mu guards state, pending and lastFail: Step, State and LastError may
+	// be called from different goroutines.
+	mu       sync.Mutex
+	lastFail string // key of the last runner_error reported; not persisted
+	cfg      config.SmartTestsConfig
+	loc      *time.Location
+	src      Source
+	ctl      Smartctl
+	busy     Busy
+	store    Store
+	state    State
+	pending  []Event
 	// DevType returns the smartctl -d type for a kernel name. Nil means the
 	// default for every disk.
 	DevType func(dev string) string
@@ -170,13 +178,44 @@ func NewRunner(cfg config.SmartTestsConfig, loc *time.Location, src Source, ctl 
 	return r
 }
 
-// State returns the persisted state, for the state topic. Callers must not
-// change it.
-func (r *Runner) State() State { return r.state }
+// State returns a deep copy of the persisted state, for the state topic.
+func (r *Runner) State() State {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state.clone()
+}
+
+// clone copies the state, including the run and its disks.
+func (s State) clone() State {
+	if s.Run == nil {
+		return s
+	}
+	run := *s.Run
+	run.Unmatched = append([]string(nil), s.Run.Unmatched...)
+	run.Disks = make([]RunDisk, len(s.Run.Disks))
+	for i, d := range s.Run.Disks {
+		d.Groups = append([]string(nil), d.Groups...)
+		if d.StartEntry != nil {
+			e := *d.StartEntry
+			if e.LBA != nil {
+				l := *e.LBA
+				e.LBA = &l
+			}
+			d.StartEntry = &e
+		}
+		run.Disks[i] = d
+	}
+	s.Run = &run
+	return s
+}
 
 // LastError is the text of the most recent runner failure, empty when the
 // last run was clean.
-func (r *Runner) LastError() string { return r.state.LastError }
+func (r *Runner) LastError() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state.LastError
+}
 
 func (r *Runner) devType(dev string) string {
 	if r.DevType == nil {
@@ -190,6 +229,8 @@ func (r *Runner) devType(dev string) string {
 // deterministic for a given now and system state. A panic is recovered and
 // reported as a runner_error.
 func (r *Runner) Step(now time.Time) (evs []Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	defer func() {
 		if p := recover(); p != nil {
 			evs = append(evs, r.fail(now, "panic", "", fmt.Errorf("panic: %v", p)))
@@ -265,6 +306,7 @@ func (r *Runner) startRun(now time.Time, fresh []Disk, unmatched []string) []Eve
 			Device: d.Device, Model: d.Model, Groups: d.Groups, State: StateWaiting})
 	}
 	r.state.Run = run
+	r.lastFail = "" // a fault that lasts into a new run is reported again
 	r.state.LastScheduledStart = now
 	ev := Event{Kind: "run_started", At: now, Run: run.ID, Type: run.Type}
 	for _, d := range run.Disks {
@@ -325,7 +367,9 @@ func (d *RunDisk) occupies() bool {
 }
 
 // watch reads every disk under test, and every disk that waits behind a test
-// started by hand, once per poll interval.
+// started by hand, once per poll interval. A disk that is not in the current
+// topology is never read or aborted by its stored kernel name, which may now
+// belong to another drive.
 func (r *Runner) watch(now time.Time, run *Run, fresh []Disk) []Event {
 	var evs []Event
 	for i := range run.Disks {
@@ -333,14 +377,28 @@ func (r *Runner) watch(now time.Time, run *Run, fresh []Disk) []Event {
 		if d.State != StateTesting && !(d.State == StateWaiting && d.Foreign) {
 			continue
 		}
+		cur := find(fresh, d)
+		if cur == nil {
+			if d.State == StateTesting {
+				d.Reason = ReasonNotPresent
+				if !now.Before(d.Deadline) {
+					evs = append(evs, r.conclude(now, run, d, ResultTimeout,
+						"disk not present; the test could not be read before the time limit", nil, 0, false)...)
+				}
+			}
+			continue
+		}
+		if d.State == StateTesting {
+			d.Reason = ""
+		}
 		if !d.LastPoll.IsZero() && now.Sub(d.LastPoll) < r.cfg.PollInterval {
 			continue
 		}
 		d.LastPoll = now
-		refresh(d, find(fresh, d))
+		refresh(d, cur)
 		st, err := r.ctl.Status(d.Device, r.devType(d.Device))
 		if err != nil {
-			evs = append(evs, r.diskError(now, run, d, "status", err)...)
+			evs = append(evs, r.statusError(now, run, d, err)...)
 			continue
 		}
 		if d.State == StateWaiting { // foreign test: only clear the flag
@@ -352,6 +410,23 @@ func (r *Runner) watch(now time.Time, run *Run, fresh []Disk) []Event {
 		evs = append(evs, r.watchTest(now, run, d, st)...)
 	}
 	return evs
+}
+
+// statusError handles a failed status read on a disk that is running or
+// waiting behind a test. The drive may still be testing, so the disk stays as
+// it is and keeps its groups: freeing them could start the mirror partner next
+// to it. Only the deadline of a disk under test ends it.
+func (r *Runner) statusError(now time.Time, run *Run, d *RunDisk, err error) []Event {
+	evs := []Event{r.fail(now, "status", d.Component, err)}
+	if d.State != StateTesting || now.Before(d.Deadline) {
+		return evs
+	}
+	detail := "status unreadable until the time limit: " + err.Error()
+	if aerr := r.ctl.Abort(d.Device, r.devType(d.Device)); aerr != nil {
+		evs = append(evs, r.fail(now, "abort", d.Component, aerr))
+		detail += "; abort failed: " + aerr.Error()
+	}
+	return append(evs, r.conclude(now, run, d, ResultError, detail, nil, 0, false)...)
 }
 
 func (r *Runner) watchTest(now time.Time, run *Run, d *RunDisk, st Status) []Event {
@@ -369,7 +444,7 @@ func (r *Runner) watchTest(now time.Time, run *Run, d *RunDisk, st Status) []Eve
 		}
 		return append(evs, r.complete(now, run, d, ResultTimeout, detail, nil, st.PowerOnHours)...)
 	}
-	e := finishedEntry(st, run.Type, d.StartHours)
+	e := finishedEntry(st, run.Type, d.StartHours, d.StartEntry)
 	if e == nil {
 		return r.interrupted(now, run, d, "the drive no longer reports the test and logged no result", st.PowerOnHours)
 	}
@@ -383,8 +458,13 @@ func (r *Runner) watchTest(now time.Time, run *Run, d *RunDisk, st Status) []Eve
 }
 
 // finishedEntry is the newest log entry of the right type with lifetime hours
-// at or above the hours read at start. Entries are newest first.
-func finishedEntry(st Status, kind string, startHours int64) *LogEntry {
+// at or above the hours read at start. Entries are newest first. When the
+// newest entry is the one seen at start, nothing was logged since and the test
+// left no result, even if that old entry has the same type and hours.
+func finishedEntry(st Status, kind string, startHours int64, start *LogEntry) *LogEntry {
+	if len(st.LogEntries) == 0 || sameEntry(&st.LogEntries[0], start) {
+		return nil
+	}
 	for i := range st.LogEntries {
 		e := &st.LogEntries[i]
 		if e.Type == kind && e.Hours >= startHours && e.Status != "" {
@@ -392,6 +472,19 @@ func finishedEntry(st Status, kind string, startHours int64) *LogEntry {
 		}
 	}
 	return nil
+}
+
+func sameEntry(a, b *LogEntry) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.Type != b.Type || a.Status != b.Status || a.Hours != b.Hours || a.Detail != b.Detail {
+		return false
+	}
+	if (a.LBA == nil) != (b.LBA == nil) {
+		return false
+	}
+	return a.LBA == nil || *a.LBA == *b.LBA
 }
 
 // interrupted retries a test once after an hour, then gives up as aborted.
@@ -418,12 +511,11 @@ func (r *Runner) expire(now time.Time, run *Run) []Event {
 		if d.State != StateWaiting {
 			continue
 		}
-		switch {
-		case d.Retries > 0 && d.Reason == ReasonRetry:
-			evs = append(evs, r.complete(now, run, d, ResultAborted, "interrupted; the retry did not start before the run limit", nil, 0)...)
-		default:
-			evs = append(evs, r.complete(now, run, d, ResultSkipped, skipDetail(d.Reason), nil, 0)...)
+		detail := skipDetail(d.Reason)
+		if d.Retries > 0 {
+			detail = "interrupted; the retry did not start (" + detail + ")"
 		}
+		evs = append(evs, r.complete(now, run, d, ResultSkipped, detail, nil, 0)...)
 	}
 	return evs
 }
@@ -555,6 +647,11 @@ func (r *Runner) begin(now time.Time, run *Run, d *RunDisk) []Event {
 	if est > 0 {
 		limit = 2*est + time.Hour
 	}
+	d.StartEntry = nil
+	if len(st.LogEntries) > 0 {
+		e := st.LogEntries[0]
+		d.StartEntry = &e
+	}
 	d.State, d.Reason, d.Foreign = StateTesting, "", false
 	d.Started, d.LastPoll, d.StartHours, d.Deadline = now, now, st.PowerOnHours, now.Add(limit)
 	d.Progress, d.RetryAt = 0, time.Time{}
@@ -575,6 +672,12 @@ func (r *Runner) diskError(now time.Time, run *Run, d *RunDisk, stage string, er
 
 // complete ends a disk with a result and reads the drive's report for it.
 func (r *Runner) complete(now time.Time, run *Run, d *RunDisk, result, detail string, lba *int64, hours int64) []Event {
+	return r.conclude(now, run, d, result, detail, lba, hours, true)
+}
+
+// conclude is complete with a choice on reading the report. A disk that is not
+// in the topology has no device to read it from.
+func (r *Runner) conclude(now time.Time, run *Run, d *RunDisk, result, detail string, lba *int64, hours int64, report bool) []Event {
 	d.State, d.Result, d.Detail, d.Ended, d.Foreign = StateDone, result, detail, now, false
 	res := &Result{Component: d.Component, Device: d.Device, Serial: d.Serial, Model: d.Model, Type: run.Type,
 		Result: result, Detail: detail, Groups: d.Groups, Started: d.Started, Ended: now, LBAFirstError: lba,
@@ -582,7 +685,7 @@ func (r *Runner) complete(now time.Time, run *Run, d *RunDisk, result, detail st
 	ev := Event{Kind: "test_finished", At: now, Run: run.ID, Component: d.Component, Device: d.Device,
 		Type: run.Type, Outcome: result, Detail: detail, Result: res}
 	var evs []Event
-	if !d.Started.IsZero() && result != ResultError {
+	if report && !d.Started.IsZero() && result != ResultError {
 		rep, err := r.ctl.Report(d.Device, r.devType(d.Device))
 		if err != nil {
 			run.HadError = true
@@ -629,9 +732,10 @@ func (r *Runner) fail(now time.Time, stage, component string, err error) Event {
 	if component != "" {
 		msg = component + " " + msg
 	}
-	if r.state.LastError == msg {
+	if r.lastFail == msg {
 		ev.Kind = ""
 	}
+	r.lastFail = msg
 	r.state.LastError = msg
 	return ev
 }

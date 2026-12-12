@@ -2,6 +2,7 @@ package smarttest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -32,8 +33,8 @@ type SysBusy struct {
 	MaintenanceOn func() bool
 }
 
-// ArrayBusy checks name as an md array when it has a sync_action file, and as
-// a zfs pool otherwise. A state it cannot read counts as busy: starting a test
+// ArrayBusy checks name as an md array when it has an md directory, and as a
+// zfs pool otherwise. A state it cannot read counts as busy: starting a test
 // on a disk of an array whose state is unknown could slow a rebuild.
 func (b SysBusy) ArrayBusy(name string) (bool, string) {
 	root := b.SysBlock
@@ -42,6 +43,11 @@ func (b SysBusy) ArrayBusy(name string) (bool, string) {
 	}
 	data, err := os.ReadFile(filepath.Join(root, name, "md", "sync_action"))
 	if err != nil {
+		// raid0 and linear arrays have an md directory but no sync_action:
+		// they never resync.
+		if st, serr := os.Stat(filepath.Join(root, name, "md")); errors.Is(err, os.ErrNotExist) && serr == nil && st.IsDir() {
+			return false, ""
+		}
 		return b.poolBusy(name)
 	}
 	if action := strings.TrimSpace(string(data)); action != "idle" {

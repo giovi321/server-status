@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -92,11 +93,25 @@ func (s ExecSmartctl) run(args ...string) ([]byte, []byte, int, error) {
 	return out.Bytes(), errb.Bytes(), 0, err
 }
 
+var deviceName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// ValidDeviceName reports whether dev is a plain kernel device name. A name
+// is checked before it is put into a smartctl command line, so a value from
+// outside cannot reach a path other than /dev/<name>.
+func ValidDeviceName(dev string) bool { return deviceName.MatchString(dev) }
+
 func devArgs(dev, devType string, args ...string) []string {
 	if devType != "" {
 		args = append(args, "-d", devType)
 	}
 	return append(args, "/dev/"+dev)
+}
+
+func checkDevice(dev string) error {
+	if !ValidDeviceName(dev) {
+		return fmt.Errorf("invalid device name %q", dev)
+	}
+	return nil
 }
 
 // failed reports a smartctl exit status whose low bits say the command line
@@ -123,10 +138,16 @@ func (s ExecSmartctl) call(args []string) ([]byte, error) {
 	return out, nil
 }
 
+// notSupported matches the messages smartctl gives when the drive cannot run
+// or report a self-test. A device that cannot be opened ("Invalid argument",
+// "Operation not supported") is a real fault and does not match.
 func notSupported(text string) bool {
 	l := strings.ToLower(text)
-	return strings.Contains(l, "not supported") || strings.Contains(l, "unsupported") ||
-		strings.Contains(l, "invalid argument") || strings.Contains(l, "unknown test type")
+	if strings.Contains(l, "does not support") || strings.Contains(l, "unknown test type") {
+		return true
+	}
+	return (strings.Contains(l, "self-test") || strings.Contains(l, "selftest")) &&
+		(strings.Contains(l, "not supported") || strings.Contains(l, "unsupported"))
 }
 
 func cut(s string, n int) string {
@@ -137,17 +158,27 @@ func cut(s string, n int) string {
 }
 
 func (s ExecSmartctl) Start(dev, devType, kind string) error {
+	if err := checkDevice(dev); err != nil {
+		return err
+	}
 	_, err := s.call(devArgs(dev, devType, "-t", kind))
 	return err
 }
 
 func (s ExecSmartctl) Abort(dev, devType string) error {
+	if err := checkDevice(dev); err != nil {
+		return err
+	}
 	_, err := s.call(devArgs(dev, devType, "-X"))
 	return err
 }
 
 func (s ExecSmartctl) Status(dev, devType string) (Status, error) {
-	out, err := s.call(devArgs(dev, devType, "--json", "-c", "-l", "selftest"))
+	if err := checkDevice(dev); err != nil {
+		return Status{}, err
+	}
+	// -A is needed for power_on_time; without it the lifetime hours are absent.
+	out, err := s.call(devArgs(dev, devType, "--json", "-c", "-A", "-l", "selftest"))
 	if err != nil {
 		return Status{}, err
 	}
@@ -155,6 +186,9 @@ func (s ExecSmartctl) Status(dev, devType string) (Status, error) {
 }
 
 func (s ExecSmartctl) Report(dev, devType string) (json.RawMessage, error) {
+	if err := checkDevice(dev); err != nil {
+		return nil, err
+	}
 	out, err := s.call(devArgs(dev, devType, "--json", "-x"))
 	if err != nil {
 		return nil, err
@@ -193,7 +227,7 @@ type rawStatus struct {
 				Type          codeString `json:"type"`
 				Status        codeString `json:"status"`
 				LifetimeHours int64      `json:"lifetime_hours"`
-				LBA           *int64     `json:"lba_of_first_error"`
+				LBA           *int64     `json:"lba"`
 			} `json:"table"`
 		} `json:"standard"`
 	} `json:"ata_smart_self_test_log"`
@@ -204,12 +238,12 @@ type rawStatus struct {
 			Code         codeString `json:"self_test_code"`
 			Result       codeString `json:"self_test_result"`
 			PowerOnHours int64      `json:"power_on_hours"`
-			LBA          *int64     `json:"failing_lba"`
+			LBA          *int64     `json:"lba"`
 		} `json:"table"`
 	} `json:"nvme_self_test_log"`
 }
 
-// parseStatus reads `smartctl --json -c -l selftest` output. It returns
+// parseStatus reads `smartctl --json -c -A -l selftest` output. It returns
 // ErrNotSupported when the output has no self-test section.
 func parseStatus(data []byte) (Status, error) {
 	var r rawStatus

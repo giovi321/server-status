@@ -97,6 +97,7 @@ type fakeCtl struct {
 	src    *fakeSource
 	drives map[string]*fakeDrive // by serial
 	calls  []string
+	polled []string // kernel names Status was called for
 	panics bool
 }
 
@@ -120,6 +121,7 @@ func (c *fakeCtl) Start(dev, _ string, kind string) error {
 }
 
 func (c *fakeCtl) Status(dev, _ string) (Status, error) {
+	c.polled = append(c.polled, dev)
 	if c.panics {
 		panic("boom")
 	}
@@ -906,6 +908,10 @@ func TestParseStatusFixtures(t *testing.T) {
 	if e := st.LogEntries[0]; e.Status != "failed" || e.LBA == nil || *e.LBA != 123456789 {
 		t.Fatalf("ata failed = %+v", st)
 	}
+	st = load("smartctl-nvme-failed.json")
+	if e := st.LogEntries[0]; e.Status != "failed" || e.LBA == nil || *e.LBA != 4096 {
+		t.Fatalf("nvme failed = %+v", st)
+	}
 	st = load("smartctl-ata-aborted.json")
 	if e := st.LogEntries[0]; st.InProgress || e.Status != "aborted" || e.Type != "long" {
 		t.Fatalf("ata aborted = %+v", st)
@@ -951,6 +957,14 @@ func TestExecSmartctlCommands(t *testing.T) {
 		{"-X", "/dev/sda"}, {"--json", "-x", "/dev/sda"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("args = %v, want %v", got, want)
+	}
+	// power_on_time is only in smartctl's output with -A.
+	got = nil
+	_, _ = s.Status("sda", "")
+	_, _ = s.Status("nvme0n1", "nvme")
+	if want := [][]string{{"--json", "-c", "-A", "-l", "selftest", "/dev/sda"},
+		{"--json", "-c", "-A", "-l", "selftest", "-d", "nvme", "/dev/nvme0n1"}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("status args = %v, want %v", got, want)
 	}
 	// Health bits in the exit status are not a failure of the command.
 	exit = 8
