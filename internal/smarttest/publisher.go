@@ -53,6 +53,8 @@ type Publisher struct {
 	SyncAction func(name string) string
 	// ResultsDir holds the built result payloads that are not published yet.
 	ResultsDir string
+	// Now gives the time for the run and abort commands; time.Now when nil.
+	Now func() time.Time
 
 	mu        sync.Mutex
 	wake      chan struct{}

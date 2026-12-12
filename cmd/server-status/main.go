@@ -68,6 +68,12 @@ func main() {
 				log.Fatalf("maintenance: %v", err)
 			}
 			return
+		case "smart-tests":
+			if err := runSmartTestsCLI(cfg, dev.Node, flag.Args()[1:]); err != nil {
+				fmt.Fprintf(os.Stderr, "smart-tests: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		case "storage":
 			if err := runStorage(cfg); err != nil {
 				fmt.Fprintf(os.Stderr, "storage: %v\n", err)
@@ -197,6 +203,8 @@ func main() {
 			log.Print("smart_tests is enabled but smartctl is not available; self-tests stay off")
 		} else {
 			smartPub, smartMaint = newSmartTests(cfg, smartCol, smartOut, panoOn)
+			smartPub.Register(disp)
+			pano.Commands = disp.Names()
 			pano.Features = panopticon.WithSmartTests(pano.Features, true)
 		}
 	}

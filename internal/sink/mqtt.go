@@ -211,7 +211,7 @@ func (m *MQTT) Connect() error {
 				}
 				parts := strings.Split(msg.Topic(), "/")
 				name := parts[len(parts)-1]
-				res := m.disp.Run(context.Background(), name)
+				res := m.disp.Run(context.Background(), name, msg.Payload())
 				body, _ := json.Marshal(res)
 				m.client.Publish(m.sc.BaseTopic+"/"+m.dev.Node+"/cmd/"+name+"/result", byte(m.sc.QoS), false, body)
 			})

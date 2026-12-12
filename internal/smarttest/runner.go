@@ -136,6 +136,10 @@ type Run struct {
 	Disks     []RunDisk `json:"disks"`
 	Unmatched []string  `json:"unmatched"`
 	HadError  bool      `json:"had_error"`
+	// Aborted is set when the run was stopped by the abort command; AbortedAt
+	// is when.
+	Aborted   bool      `json:"aborted"`
+	AbortedAt time.Time `json:"aborted_at"`
 }
 
 // State is everything the runner persists.
@@ -307,7 +311,13 @@ func (r *Runner) shouldStart(now time.Time) bool {
 }
 
 func (r *Runner) startRun(now time.Time, fresh []Disk, unmatched []string) []Event {
-	run := &Run{ID: now.UTC().Format(time.RFC3339), Type: r.cfg.Type, Started: now, Scheduled: true,
+	r.state.LastScheduledStart = now
+	return r.newRun(now, r.cfg.Type, true, fresh, unmatched)
+}
+
+// newRun queues a run over the given disks and returns its run_started event.
+func (r *Runner) newRun(now time.Time, typ string, scheduled bool, fresh []Disk, unmatched []string) []Event {
+	run := &Run{ID: now.UTC().Format(time.RFC3339), Type: typ, Started: now, Scheduled: scheduled,
 		State: RunRunning, Unmatched: unmatched}
 	for _, d := range fresh {
 		run.Disks = append(run.Disks, RunDisk{Component: d.Component, Serial: d.Serial, WWN: d.WWN,
@@ -315,7 +325,6 @@ func (r *Runner) startRun(now time.Time, fresh []Disk, unmatched []string) []Eve
 	}
 	r.state.Run = run
 	r.lastFail = nil // a fault that lasts into a new run is reported again
-	r.state.LastScheduledStart = now
 	ev := Event{Kind: "run_started", At: now, Run: run.ID, Type: run.Type}
 	for _, d := range run.Disks {
 		ev.Disks = append(ev.Disks, d.Component)
