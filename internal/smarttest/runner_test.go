@@ -90,6 +90,7 @@ type fakeDrive struct {
 	startErr     error
 	statusErr    error
 	notSupported bool
+	statusBits   int
 	started      int
 }
 
@@ -101,6 +102,8 @@ type fakeCtl struct {
 	panics bool
 	// reportJSON, when set, is what Report returns.
 	reportJSON json.RawMessage
+	// reportBits is the smartctl exit status Report returns.
+	reportBits int
 	// abortErr, when set, is what Abort returns.
 	abortErr error
 }
@@ -137,7 +140,7 @@ func (c *fakeCtl) Status(dev, _ string) (Status, error) {
 		return Status{}, ErrNotSupported
 	}
 	return Status{InProgress: d.inProgress, Remaining: d.remaining, LogEntries: append([]LogEntry(nil), d.log...),
-		Estimate: d.estimate, EstimateShort: d.estimate, PowerOnHours: d.hours}, nil
+		Estimate: d.estimate, EstimateShort: d.estimate, PowerOnHours: d.hours, ExitBits: d.statusBits}, nil
 }
 
 func (c *fakeCtl) Abort(dev, _ string) error {
@@ -149,12 +152,12 @@ func (c *fakeCtl) Abort(dev, _ string) error {
 	return nil
 }
 
-func (c *fakeCtl) Report(dev, _ string) (json.RawMessage, error) {
+func (c *fakeCtl) Report(dev, _ string) (json.RawMessage, int, error) {
 	c.calls = append(c.calls, "report "+dev)
 	if c.reportJSON != nil {
-		return c.reportJSON, nil
+		return c.reportJSON, c.reportBits, nil
 	}
-	return json.RawMessage(`{"serial_number":"` + c.src.serialOf(dev) + `"}`), nil
+	return json.RawMessage(`{"serial_number":"` + c.src.serialOf(dev) + `"}`), c.reportBits, nil
 }
 
 // end finishes the test of a drive with a log entry of the given status.
@@ -1027,7 +1030,7 @@ func TestExecSmartctlCommands(t *testing.T) {
 	if err := s.Abort("sda", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Report("sda", ""); err != nil {
+	if _, _, err := s.Report("sda", ""); err != nil {
 		t.Fatal(err)
 	}
 	want := [][]string{{"-t", "long", "/dev/sda"}, {"-t", "short", "-d", "nvme", "/dev/nvme0n1"},
@@ -1054,7 +1057,7 @@ func TestExecSmartctlCommands(t *testing.T) {
 	if !errors.As(err, &ce) || ce.Exit != 2 || !strings.Contains(ce.Stderr, "failed") {
 		t.Fatalf("err = %v", err)
 	}
-	exit, stderr = 1, "Self-test not supported on this device"
+	exit, stderr = 4, "Self-test not supported on this device"
 	if err := s.Start("sda", "", "long"); !errors.Is(err, ErrNotSupported) {
 		t.Fatalf("err = %v", err)
 	}

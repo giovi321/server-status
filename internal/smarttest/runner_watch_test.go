@@ -177,7 +177,7 @@ func TestInvalidDeviceNameNeverReachesSmartctl(t *testing.T) {
 		if err := s.Abort(dev, ""); err == nil {
 			t.Errorf("Abort(%q) accepted", dev)
 		}
-		if _, err := s.Report(dev, ""); err == nil {
+		if _, _, err := s.Report(dev, ""); err == nil {
 			t.Errorf("Report(%q) accepted", dev)
 		}
 	}

@@ -40,6 +40,9 @@ type Status struct {
 	Estimate      time.Duration
 	EstimateShort time.Duration
 	PowerOnHours  int64
+	// ExitBits holds the health bits of smartctl's exit status for this read:
+	// bit 3 (8, disk failing) and bit 4 (16, prefail attributes).
+	ExitBits int
 }
 
 // Smartctl starts, reads and aborts self-tests on one drive. dev is the
@@ -48,8 +51,9 @@ type Smartctl interface {
 	Start(dev, devType, kind string) error
 	Status(dev, devType string) (Status, error)
 	Abort(dev, devType string) error
-	// Report returns the full `smartctl --json -x` output.
-	Report(dev, devType string) (json.RawMessage, error)
+	// Report returns the full `smartctl --json -x` output and the non-fatal
+	// bits of smartctl's exit status (0 when none are set).
+	Report(dev, devType string) (json.RawMessage, int, error)
 }
 
 // CommandError is a smartctl call that failed. It carries what an error
@@ -114,16 +118,26 @@ func checkDevice(dev string) error {
 	return nil
 }
 
-// failed reports a smartctl exit status whose low bits say the command line
-// was bad, the device could not be opened, or the command failed. The higher
-// bits only describe the drive's health and are normal.
-func failed(exit int) bool { return exit&0x7 != 0 }
+// fatalBits are the exit status bits that mean smartctl could not do its job:
+// bit 0 (1) the command line did not parse, bit 1 (2) the device could not be
+// opened. Bits 2 to 7 (4 to 128) say a SMART command failed (often an
+// unsupported log page), the drive is failing, prefail attributes are below
+// threshold, attributes were below threshold, the error log has errors, the
+// self-test log has errors. They do not make the output unusable.
+const fatalBits = 0x3
 
-func (s ExecSmartctl) call(args []string) ([]byte, error) {
+// healthBits are the exit status bits that report the drive's health.
+const healthBits = 8 | 16
+
+// failed reports a smartctl exit status with a fatal bit set.
+func failed(exit int) bool { return exit&fatalBits != 0 }
+
+// call runs smartctl and returns its stdout and the non-fatal exit bits.
+func (s ExecSmartctl) call(args []string) ([]byte, int, error) {
 	out, errb, exit, err := s.run(args...)
 	cmd := "smartctl " + strings.Join(args, " ")
 	if err != nil {
-		return nil, &CommandError{Command: cmd, Exit: -1, Stderr: err.Error()}
+		return nil, 0, &CommandError{Command: cmd, Exit: -1, Stderr: err.Error()}
 	}
 	if failed(exit) {
 		text := string(errb)
@@ -131,11 +145,11 @@ func (s ExecSmartctl) call(args []string) ([]byte, error) {
 			text = string(out)
 		}
 		if notSupported(text) {
-			return nil, ErrNotSupported
+			return nil, 0, ErrNotSupported
 		}
-		return out, &CommandError{Command: cmd, Exit: exit, Stderr: cut(text, 1000)}
+		return out, 0, &CommandError{Command: cmd, Exit: exit, Stderr: cut(text, 1000)}
 	}
-	return out, nil
+	return out, exit, nil
 }
 
 // notSupported matches the messages smartctl gives when the drive cannot run
@@ -157,20 +171,41 @@ func cut(s string, n int) string {
 	return s
 }
 
+// act runs a smartctl command that has no JSON output (-t, -X). With bit 2
+// set (a SMART command failed) the command only counts as done when its output
+// contains confirm: smartctl reports a refused test or a failed abort with the
+// same bit that a harmless failed log page gets.
+func (s ExecSmartctl) act(args []string, confirm string) error {
+	out, errb, exit, err := s.run(args...)
+	cmd := "smartctl " + strings.Join(args, " ")
+	if err != nil {
+		return &CommandError{Command: cmd, Exit: -1, Stderr: err.Error()}
+	}
+	text := string(errb)
+	if text == "" {
+		text = string(out)
+	}
+	if failed(exit) || (exit&0x4 != 0 && !strings.Contains(strings.ToLower(string(out)+"\n"+string(errb)), confirm)) {
+		if notSupported(string(out) + "\n" + string(errb)) {
+			return ErrNotSupported
+		}
+		return &CommandError{Command: cmd, Exit: exit, Stderr: cut(text, 1000)}
+	}
+	return nil
+}
+
 func (s ExecSmartctl) Start(dev, devType, kind string) error {
 	if err := checkDevice(dev); err != nil {
 		return err
 	}
-	_, err := s.call(devArgs(dev, devType, "-t", kind))
-	return err
+	return s.act(devArgs(dev, devType, "-t", kind), "has begun")
 }
 
 func (s ExecSmartctl) Abort(dev, devType string) error {
 	if err := checkDevice(dev); err != nil {
 		return err
 	}
-	_, err := s.call(devArgs(dev, devType, "-X"))
-	return err
+	return s.act(devArgs(dev, devType, "-X"), "aborted")
 }
 
 func (s ExecSmartctl) Status(dev, devType string) (Status, error) {
@@ -178,25 +213,27 @@ func (s ExecSmartctl) Status(dev, devType string) (Status, error) {
 		return Status{}, err
 	}
 	// -A is needed for power_on_time; without it the lifetime hours are absent.
-	out, err := s.call(devArgs(dev, devType, "--json", "-c", "-A", "-l", "selftest"))
+	out, bits, err := s.call(devArgs(dev, devType, "--json", "-c", "-A", "-l", "selftest"))
 	if err != nil {
 		return Status{}, err
 	}
-	return parseStatus(out)
+	st, err := parseStatus(out)
+	st.ExitBits = bits & healthBits
+	return st, err
 }
 
-func (s ExecSmartctl) Report(dev, devType string) (json.RawMessage, error) {
+func (s ExecSmartctl) Report(dev, devType string) (json.RawMessage, int, error) {
 	if err := checkDevice(dev); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	out, err := s.call(devArgs(dev, devType, "--json", "-x"))
+	out, bits, err := s.call(devArgs(dev, devType, "--json", "-x"))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if !json.Valid(out) {
-		return nil, fmt.Errorf("smartctl report for %s is not JSON", dev)
+		return nil, 0, fmt.Errorf("smartctl report for %s is not JSON (exit status %d)", dev, bits)
 	}
-	return json.RawMessage(out), nil
+	return json.RawMessage(out), bits, nil
 }
 
 type codeString struct {

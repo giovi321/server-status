@@ -41,6 +41,7 @@ func (r *Runner) watch(now time.Time, run *Run, fresh []Disk) []Event {
 			continue
 		}
 		r.recovered("status", d.Component)
+		d.HealthBits |= st.ExitBits
 		if d.State == StateWaiting { // foreign test: only clear the flag
 			if !st.InProgress {
 				d.Foreign = false

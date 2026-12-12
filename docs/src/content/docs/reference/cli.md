@@ -14,6 +14,8 @@ server-status is invoked as `server-status [flags]`. Every mode except `--versio
 | `--purge` | `false` | Connect and clear this host's retained MQTT discovery (removing it from Home Assistant), then exit |
 | `--version` | `false` | Print the build version and exit |
 
+`maintenance`, `smart-tests` and `storage` read the systemd environment file `/etc/server-status/server-status.env` for variables that are not already set, before the config expands its `${VAR}` references. A set variable is never overridden and no value is printed. An absent or unreadable file is ignored, so as a non-root user export the variables yourself (`set -a; . /etc/server-status/server-status.env; set +a`). The config path is still needed: `server-status -c /etc/server-status/config.yaml smart-tests plan`.
+
 One subcommand follows the flags:
 
 | Command | Description |
@@ -49,11 +51,11 @@ server-status -c config.yaml --purge
 server-status --version
 
 # Check the SMART self-test plan, then run a short test of one disk
-server-status -c config.yaml smart-tests plan
-server-status -c config.yaml smart-tests run --disk sda --short
+server-status -c /etc/server-status/config.yaml smart-tests plan
+server-status -c /etc/server-status/config.yaml smart-tests run --disk sda --short
 
 # Tell Panopticon this host is under planned maintenance for 90 minutes
-server-status -c config.yaml maintenance on --for 90m --reason "disk swap"
+server-status -c /etc/server-status/config.yaml maintenance on --for 90m --reason "disk swap"
 ```
 
 ## Exit behavior
