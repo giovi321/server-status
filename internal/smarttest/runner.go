@@ -159,7 +159,7 @@ type Runner struct {
 	// mu guards state, pending and lastFail: Step, State and LastError may
 	// be called from different goroutines.
 	mu       sync.Mutex
-	lastFail string // key of the last runner_error reported; not persisted
+	lastFail map[string]string // message of the last runner_error per stage and component; not persisted
 	cfg      config.SmartTestsConfig
 	loc      *time.Location
 	src      Source
@@ -314,7 +314,7 @@ func (r *Runner) startRun(now time.Time, fresh []Disk, unmatched []string) []Eve
 			Device: d.Device, Model: d.Model, Groups: d.Groups, State: StateWaiting})
 	}
 	r.state.Run = run
-	r.lastFail = "" // a fault that lasts into a new run is reported again
+	r.lastFail = nil // a fault that lasts into a new run is reported again
 	r.state.LastScheduledStart = now
 	ev := Event{Kind: "run_started", At: now, Run: run.ID, Type: run.Type}
 	for _, d := range run.Disks {
@@ -452,7 +452,7 @@ func (r *Runner) watchTest(now time.Time, run *Run, d *RunDisk, st Status) []Eve
 		}
 		return append(evs, r.complete(now, run, d, ResultTimeout, detail, nil, st.PowerOnHours)...)
 	}
-	e := finishedEntry(st, run.Type, d.StartHours, d.StartEntry)
+	e := finishedEntry(st, run.Type, d.StartEntry)
 	if e == nil {
 		return r.interrupted(now, run, d, "the drive no longer reports the test and logged no result", st.PowerOnHours)
 	}
@@ -465,17 +465,20 @@ func (r *Runner) watchTest(now time.Time, run *Run, d *RunDisk, st Status) []Eve
 	return r.interrupted(now, run, d, e.Detail, st.PowerOnHours)
 }
 
-// finishedEntry is the newest log entry of the right type with lifetime hours
-// at or above the hours read at start. Entries are newest first. When the
-// newest entry is the one seen at start, nothing was logged since and the test
-// left no result, even if that old entry has the same type and hours.
-func finishedEntry(st Status, kind string, startHours int64, start *LogEntry) *LogEntry {
-	if len(st.LogEntries) == 0 || sameEntry(&st.LogEntries[0], start) {
-		return nil
-	}
+// finishedEntry is the first log entry of the right type that is newer than
+// the entry seen at start. Entries are newest first (smartctl lists the ATA
+// and NVMe logs that way), and the walk ends at the start entry, so the 16-bit
+// ATA lifetime hours of a drive past 65535 hours are never compared with its
+// power-on hours. With no start entry the log was empty and every entry is new.
+// When the newest entry is the start entry, nothing was logged since and the
+// test left no result, even if the old entry has the same type and hours.
+func finishedEntry(st Status, kind string, start *LogEntry) *LogEntry {
 	for i := range st.LogEntries {
 		e := &st.LogEntries[i]
-		if e.Type == kind && e.Hours >= startHours && e.Status != "" {
+		if start != nil && sameEntry(e, start) {
+			return nil
+		}
+		if e.Type == kind && e.Status != "" {
 			return e
 		}
 	}
@@ -723,7 +726,7 @@ func (r *Runner) finish(now time.Time, run *Run) []Event {
 }
 
 // fail records a runner failure. It returns a runner_error event unless the
-// same failure is already the last one, so a fault that lasts does not repeat
+// same failure is already the last one of its stage and component, so a fault that lasts does not repeat
 // at every poll.
 func (r *Runner) fail(now time.Time, stage, component string, err error) Event {
 	if run := r.state.Run; run != nil && run.State == RunRunning {
@@ -740,10 +743,14 @@ func (r *Runner) fail(now time.Time, stage, component string, err error) Event {
 	if component != "" {
 		msg = component + " " + msg
 	}
-	if r.lastFail == msg {
+	key := stage + "\x00" + component
+	if r.lastFail[key] == msg {
 		ev.Kind = ""
 	}
-	r.lastFail = msg
+	if r.lastFail == nil {
+		r.lastFail = map[string]string{}
+	}
+	r.lastFail[key] = msg
 	r.state.LastError = msg
 	return ev
 }

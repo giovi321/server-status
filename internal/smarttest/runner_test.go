@@ -571,6 +571,73 @@ func TestOldLogEntryIsNotAResult(t *testing.T) {
 	}
 }
 
+// finishWrapped ends a test with a log entry whose hours are 16 bits wide while
+// the power-on hours are not, as on a drive past 65535 hours.
+func (c *fakeCtl) finishWrapped(serial string, e LogEntry, powerOn int64) {
+	d := c.drives[serial]
+	d.inProgress = false
+	d.hours = powerOn
+	d.log = append([]LogEntry{e}, d.log...)
+}
+
+func TestFinishAfterSixteenBitHoursWrap(t *testing.T) {
+	h := newHarness(t, map[string]string{"sda": "S1"}, nil, nil)
+	h.ctl.drives["S1"].hours = 70000
+	h.ctl.drives["S1"].log = []LogEntry{{Type: "long", Status: "passed", Hours: 4400}}
+	h.r.Step(t0)
+	h.ctl.finishWrapped("S1", LogEntry{Type: "long", Status: "passed", Hours: 4465, Detail: "ok"}, 70065)
+	fin := ofKind(h.r.Step(t0.Add(time.Hour)), "test_finished")
+	if len(fin) != 1 || fin[0].Outcome != ResultPassed || h.ctl.count("start") != 1 {
+		t.Fatalf("finished = %+v, calls = %v", fin, h.ctl.calls)
+	}
+}
+
+func TestEntryOlderThanStartEntryIsNeverTaken(t *testing.T) {
+	h := newHarness(t, map[string]string{"sda": "S1"}, nil, nil)
+	h.ctl.drives["S1"].log = []LogEntry{
+		{Type: "short", Status: "passed", Hours: 500},
+		{Type: "long", Status: "passed", Hours: 400},
+	}
+	h.r.Step(t0)
+	// A new entry of another type; the long entry below the start entry is old.
+	h.ctl.finishWrapped("S1", LogEntry{Type: "short", Status: "failed", Hours: 600}, 1001)
+	evs := h.r.Step(t0.Add(time.Hour))
+	if len(ofKind(evs, "test_finished")) != 0 {
+		t.Fatalf("an entry below the start entry counted: %+v", evs)
+	}
+}
+
+func TestEmptyLogAtStartTakesAnyNewEntryOfTheType(t *testing.T) {
+	h := newHarness(t, map[string]string{"sda": "S1"}, nil, nil)
+	h.ctl.drives["S1"].hours = 70000
+	h.r.Step(t0)
+	h.ctl.finishWrapped("S1", LogEntry{Type: "long", Status: "passed", Hours: 4465}, 70010)
+	fin := ofKind(h.r.Step(t0.Add(time.Hour)), "test_finished")
+	if len(fin) != 1 || fin[0].Outcome != ResultPassed {
+		t.Fatalf("finished = %+v", fin)
+	}
+}
+
+func TestFailuresOfTwoDisksAreEachReportedOnce(t *testing.T) {
+	h := newHarness(t, map[string]string{"sda": "S1", "sdb": "S2"}, nil, nil)
+	h.r.Step(t0)
+	if len(h.testing()) != 2 {
+		t.Fatalf("testing = %v", h.testing())
+	}
+	for _, s := range []string{"S1", "S2"} {
+		h.ctl.drives[s].statusErr = &CommandError{Command: "smartctl", Exit: 2, Stderr: "broken"}
+	}
+	first := ofKind(h.r.Step(t0.Add(time.Minute)), "runner_error")
+	if len(first) != 2 {
+		t.Fatalf("first poll runner errors = %+v", first)
+	}
+	for i := 2; i < 5; i++ {
+		if again := ofKind(h.r.Step(t0.Add(time.Duration(i)*time.Minute)), "runner_error"); len(again) != 0 {
+			t.Fatalf("poll %d repeated %+v", i, again)
+		}
+	}
+}
+
 func TestNVMeProgress(t *testing.T) {
 	h := newHarness(t, map[string]string{"nvme0n1": "S3"}, nil, nil)
 	h.r.Step(t0)
