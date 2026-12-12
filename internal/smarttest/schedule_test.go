@@ -88,7 +88,7 @@ func TestNextRunWeeklyAcrossDST(t *testing.T) {
 	}
 }
 
-// Builder's call: a start time inside the spring-forward gap runs at the same
+// Edge case: a start time inside the spring-forward gap runs at the same
 // instant the skipped wall time would have had, which is one hour later on
 // the clock (02:30 becomes 03:30).
 func TestNextRunStartInSpringForwardGap(t *testing.T) {
@@ -100,7 +100,7 @@ func TestNextRunStartInSpringForwardGap(t *testing.T) {
 	}
 }
 
-// Builder's call: a start time in the repeated autumn hour uses the first
+// Edge case: a start time in the repeated autumn hour uses the first
 // occurrence (still summer time).
 func TestNextRunStartInRepeatedHour(t *testing.T) {
 	loc := zurich(t)
@@ -111,7 +111,7 @@ func TestNextRunStartInRepeatedHour(t *testing.T) {
 	}
 }
 
-// Builder's call: a day past the end of the month (the config allows 1 to 28,
+// Edge case: a day past the end of the month (the config allows 1 to 28,
 // so only reachable by a caller that skips validation) runs on the last day.
 func TestNextRunMonthlyDayBeyondMonthLength(t *testing.T) {
 	loc := zurich(t)
@@ -125,8 +125,8 @@ func TestNextRunUsesGivenZone(t *testing.T) {
 	loc := zurich(t)
 	after := time.Date(2026, time.March, 16, 0, 0, 0, 0, time.UTC)
 	got := NextRun(monthly("15", "01:00-05:00"), after, loc)
-	if got.Location() != loc || got.Hour() != 1 {
-		t.Fatalf("got %v", got)
+	if want := at(loc, 2026, time.April, 15, 1, 0); got.Location() != loc || !got.Equal(want) {
+		t.Fatalf("got %v want %v", got, want)
 	}
 }
 
