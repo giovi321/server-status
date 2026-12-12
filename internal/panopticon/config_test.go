@@ -35,6 +35,10 @@ var publishedPaths = []string{
 	"rsnapshot.stuck_after", "rsnapshot.margin",
 	"panopticon.enabled", "panopticon.kind", "panopticon.address", "panopticon.tags",
 	"panopticon.doc", "panopticon.container_labels",
+	"state_dir",
+	"smart_tests.enabled", "smart_tests.type", "smart_tests.schedule.every", "smart_tests.schedule.day",
+	"smart_tests.schedule.window", "smart_tests.disks", "smart_tests.arrays", "smart_tests.exclude",
+	"smart_tests.max_parallel", "smart_tests.stagger", "smart_tests.poll_interval", "smart_tests.run_limit",
 }
 
 // leaves returns the yaml path of every leaf field of t. A struct or a slice
@@ -91,7 +95,7 @@ func setLeaf(v reflect.Value, parts []string, set bool) {
 			fv.SetString("https://example.net/x")
 		case reflect.Bool:
 			fv.SetBool(true)
-		case reflect.Int:
+		case reflect.Int, reflect.Int64:
 			fv.SetInt(4242)
 		case reflect.Slice:
 			fv.Set(reflect.ValueOf([]string{"x"}))
@@ -345,5 +349,33 @@ func TestManifestHasConfigFeature(t *testing.T) {
 	b, _ := Info{Node: "n", Kind: "host", Interval: time.Minute, Features: []string{FeatureConfig}}.Manifest(time.Unix(1, 0))
 	if !strings.Contains(string(b), `"features":["config"]`) {
 		t.Fatal(string(b))
+	}
+}
+
+func TestPublishedSmartDurationText(t *testing.T) {
+	cfg, err := config.Load("../config/testdata/minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := BuildPublished(cfg).SmartTests
+	if p.RunLimit != "7d" || p.Stagger != "30s" || p.PollInterval != "10m" {
+		t.Fatalf("published durations %q %q %q", p.RunLimit, p.Stagger, p.PollInterval)
+	}
+}
+
+func TestDurationText(t *testing.T) {
+	cases := map[time.Duration]string{
+		10 * time.Minute:           "10m",
+		2 * time.Hour:              "2h",
+		time.Hour + 30*time.Minute: "1h30m",
+		time.Hour + 30*time.Second: "1h0m30s",
+		30 * time.Second:           "30s",
+		1500 * time.Millisecond:    "1.5s",
+		7 * 24 * time.Hour:         "7d",
+	}
+	for d, want := range cases {
+		if got := durationText(d); got != want {
+			t.Errorf("durationText(%v) = %q, want %q", d, got, want)
+		}
 	}
 }

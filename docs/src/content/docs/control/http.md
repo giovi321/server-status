@@ -53,7 +53,7 @@ Returns `503 no snapshot yet` before the first cycle completes.
 
 ## Commands
 
-`{name}` is one of the registered commands: `refresh`, `restart`, `update` (see [MQTT commands](../mqtt/) for what each does; the dispatcher is shared).
+`{name}` is one of the registered commands: `refresh`, `restart`, `update`, and with `smart_tests` enabled `smart-test-run` and `smart-test-abort` (see [MQTT commands](../mqtt/) for what each does; the dispatcher is shared).
 
 ```bash
 # Trigger an immediate publish cycle
@@ -66,5 +66,22 @@ curl -X POST -H "Authorization: Bearer $CONTROL_TOKEN" \
   http://127.0.0.1:9099/command/nope
 # {"ok":false,"message":"unknown command: nope"}
 ```
+
+### SMART self-test commands
+
+`smart-test-run` takes its JSON object as the request body. `smart-test-abort` takes no body or `{}`. The body is limited to 4096 bytes; the fields are on [MQTT commands](../mqtt/#smart-self-test-commands).
+
+```bash
+# Short test of one disk, now
+curl -X POST -H "Authorization: Bearer $CONTROL_TOKEN" \
+  -d '{"disks":["sda"],"type":"short"}' \
+  http://127.0.0.1:9099/command/smart-test-run
+
+# Stop the tests in progress
+curl -X POST -H "Authorization: Bearer $CONTROL_TOKEN" \
+  http://127.0.0.1:9099/command/smart-test-abort
+```
+
+A refused request returns status `400` with `ok:false` and the reason. The other commands ignore a body.
 
 The response body is always `{"ok":bool,"message":string}`. A failed command (`ok:false`) is returned with status `400`.

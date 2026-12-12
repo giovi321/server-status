@@ -1,0 +1,9 @@
+{"v":1,"at":"2026-12-01T00:00:00Z","complete":true,"devices":[
+{"id":"sda","type":"disk","model":"Model A","serial":"ABC123","component":"disk-abc123"},
+{"id":"nvme0n1","type":"disk","model":"Model N","serial":"NVM001","component":"disk-nvm001"},
+{"id":"nvme0n1p3","type":"part","parents":["nvme0n1"]},
+{"id":"zfs:tank","type":"zpool","parents":["sda","nvme0n1p3"],"zfs":{"state":"ONLINE"}}
+],"zfs_devices":[
+{"vdev":"zfs:tank","id":"sda","path":"/dev/disk/by-id/disk-a","state":"ONLINE"},
+{"vdev":"zfs:tank","id":"nvme0n1p3","path":"/dev/disk/by-id/disk-n-part3","state":"ONLINE","role":"log"}
+]}

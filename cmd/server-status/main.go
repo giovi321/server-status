@@ -7,10 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/syslog"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"syscall"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/giovi321/server-status/internal/ident"
 	"github.com/giovi321/server-status/internal/panopticon"
 	"github.com/giovi321/server-status/internal/sink"
+	"github.com/giovi321/server-status/internal/smarttest"
 	"github.com/giovi321/server-status/internal/update"
 	"github.com/giovi321/server-status/internal/version"
 	"github.com/giovi321/server-status/internal/watchdog"
@@ -65,6 +68,12 @@ func main() {
 				log.Fatalf("maintenance: %v", err)
 			}
 			return
+		case "smart-tests":
+			if err := runSmartTestsCLI(cfg, dev.Node, flag.Args()[1:]); err != nil {
+				fmt.Fprintf(os.Stderr, "smart-tests: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		case "storage":
 			if err := runStorage(cfg); err != nil {
 				fmt.Fprintf(os.Stderr, "storage: %v\n", err)
@@ -101,7 +110,7 @@ func main() {
 	assetName := fmt.Sprintf("server-status-linux-%s", runtime.GOARCH)
 	checker := update.NewChecker("https://api.github.com", cfg.Update.Repo, assetName,
 		time.Duration(cfg.Update.CheckIntervalSeconds)*time.Second)
-	disp.Register("update", func(ctx context.Context) command.Result {
+	disp.Register("update", command.Exclusive("update already in progress", func(ctx context.Context) command.Result {
 		// Force a lookup: pressing Install must act on the release that exists
 		// now, not on a cached answer up to check_interval_seconds old.
 		rel, err := checker.Refresh(ctx)
@@ -120,7 +129,7 @@ func main() {
 		}
 		go command.RestartHandler("server-status")(context.Background())
 		return command.Result{OK: true, Message: "updated to " + rel.Version + ", restarting"}
-	})
+	}))
 
 	// The Panopticon agent contract (off unless configured): what the agent
 	// says about itself in the retained manifest and the lifecycle events.
@@ -184,6 +193,22 @@ func main() {
 		}
 	}
 
+	// Scheduled SMART self-tests (off unless smart_tests.enabled). They run
+	// without Panopticon; the topics and the maintenance check need it.
+	var smartPub *smarttest.Publisher
+	smartOut := &smartTransport{}
+	var smartMaint *smarttest.MaintenanceState
+	if cfg.SmartTests.Enabled && !*dump {
+		if smartCol == nil {
+			log.Print("smart_tests is enabled but smartctl is not available; self-tests stay off")
+		} else {
+			smartPub, smartMaint = newSmartTests(cfg, smartCol, smartOut, panoOn)
+			smartPub.Register(disp)
+			pano.Commands = disp.Names()
+			pano.Features = panopticon.WithSmartTests(pano.Features, true)
+		}
+	}
+
 	var sinks []sink.Sink
 	for _, sc := range cfg.Sinks {
 		switch sc.Type {
@@ -191,8 +216,15 @@ func main() {
 			mq := sink.NewMQTT(sc, dev, disp)
 			if panoOn {
 				mq.SetPanopticonPurge()
+				if smartCol != nil {
+					mq.SetPanopticonSmartPurge(func() []string { return smartComponentList(smartCol.Components()) })
+				}
 				if !*purge {
 					mq.SetPanopticonManifest(func() ([]byte, error) { return pano.Manifest(time.Now()) })
+					if smartPub != nil {
+						mq.SetPanopticonSmart(smartPub.Connected)
+						mq.SetPanopticonMaintenance(smartMaint.Set)
+					}
 					if panoConfig != nil {
 						mq.SetPanopticonConfig(func() ([]byte, error) {
 							body, _, err := panoConfig.Render()
@@ -230,6 +262,7 @@ func main() {
 	if len(sinks) == 0 {
 		log.Fatal("all sinks failed to connect")
 	}
+	smartOut.sinks = mqttSinks
 	defer func() {
 		for _, sk := range sinks {
 			_ = sk.Close()
@@ -373,6 +406,15 @@ func main() {
 		return
 	}
 
+	if smartPub != nil {
+		var hold func(context.Context)
+		if panoOn && smartMaint != nil {
+			seen := smartMaint.Seen()
+			hold = func(ctx context.Context) { awaitMaintenance(ctx, seen, maintenanceGrace) }
+		}
+		go runSmartTests(ctx, smartPub, smarttest.TickInterval(cfg.SmartTests), hold)
+	}
+
 	// Resolve the latest release off the cycle, so a slow GitHub response can
 	// delay neither a publish nor the watchdog ping.
 	go func() {
@@ -484,4 +526,131 @@ func runMaintenance(cfg config.Config, node string, args []string) error {
 	}
 	fmt.Println(string(body))
 	return nil
+}
+
+// smartTransport sends the SMART topics through every connected MQTT sink.
+type smartTransport struct{ sinks []*sink.MQTT }
+
+func (t *smartTransport) each(fn func(*sink.MQTT) error) error {
+	var first error
+	for _, mq := range t.sinks {
+		if err := fn(mq); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+func (t *smartTransport) Result(component string, body []byte) error {
+	return t.each(func(m *sink.MQTT) error { return m.PublishPanopticonSmartResult(component, body) })
+}
+
+func (t *smartTransport) Event(body []byte) error {
+	return t.each(func(m *sink.MQTT) error { return m.PublishPanopticonSmartEvent(body) })
+}
+
+func (t *smartTransport) State(body []byte) error {
+	return t.each(func(m *sink.MQTT) error { return m.PublishPanopticonSmartState(body) })
+}
+
+// smartSource gives the runner the live system.
+type smartSource struct{ smart *collector.Smart }
+
+func (s smartSource) Topology() (panopticon.StoragePayload, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return panopticon.CollectStorage(ctx, execStorage(), s.smart.Components(), time.Now()), nil
+}
+
+func (s smartSource) SmartDisks() map[string]string { return s.smart.Components() }
+
+// smartComponentList returns the distinct components of a kernel-name map,
+// sorted.
+func smartComponentList(m map[string]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, c := range m {
+		if c != "" && !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// newSmartTests builds the SMART self-test runner and its publisher. With
+// Panopticon off the publisher has no transport and the maintenance check
+// never sees a request.
+func newSmartTests(cfg config.Config, sm *collector.Smart, out *smartTransport, panoOn bool) (*smarttest.Publisher, *smarttest.MaintenanceState) {
+	maint := &smarttest.MaintenanceState{}
+	busy := smarttest.SysBusy{}
+	if panoOn {
+		busy.MaintenanceOn = maint.On
+	}
+	store := &smarttest.FileStore{Dir: cfg.StateDir}
+	r := smarttest.NewRunner(cfg.SmartTests, time.Local, smartSource{sm}, smarttest.ExecSmartctl{}, busy, store)
+	var transport smarttest.Transport
+	if panoOn {
+		transport = out
+	}
+	pub := smarttest.NewPublisher(r, store, transport)
+	pub.ResultsDir = filepath.Join(cfg.StateDir, "smart-results")
+	if w, err := syslog.New(syslog.LOG_ERR|syslog.LOG_DAEMON, "server-status"); err == nil {
+		pub.Syslog = func(line string) { _ = w.Err(line) }
+	} else {
+		log.Printf("smart tests: syslog unavailable: %v", err)
+		pub.Syslog = func(line string) { log.Print(line) }
+	}
+	return pub, maint
+}
+
+// smartStepper is what the loop drives: the publisher.
+type smartStepper interface {
+	Tick(now time.Time)
+	Wake() <-chan struct{}
+}
+
+// maintenanceGrace is how long the first step waits for the retained
+// maintenance message. A node without a maintenance request has none to send.
+const maintenanceGrace = 5 * time.Second
+
+// awaitMaintenance returns when the maintenance message has arrived, the grace
+// has passed or ctx ended, so no disk starts before the state is known.
+func awaitMaintenance(ctx context.Context, seen <-chan struct{}, grace time.Duration) {
+	t := time.NewTimer(grace)
+	defer t.Stop()
+	select {
+	case <-seen:
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
+// runSmartTests steps the SMART self-test runner until ctx ends. A panic in a
+// step is recovered and the next tick carries on.
+func runSmartTests(ctx context.Context, pub smartStepper, every time.Duration, hold func(context.Context)) {
+	step := func() {
+		defer recoverCycle("smart-tests")
+		pub.Tick(time.Now())
+	}
+	if hold != nil {
+		hold(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+	}
+	step()
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			step()
+		case <-pub.Wake():
+			step()
+		}
+	}
 }

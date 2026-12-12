@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
+	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -38,6 +41,134 @@ type Config struct {
 	Update          UpdateConfig      `yaml:"update"`
 	Rsnapshot       RsnapshotConfig   `yaml:"rsnapshot"`
 	Panopticon      PanopticonConfig  `yaml:"panopticon"`
+	SmartTests      SmartTestsConfig  `yaml:"smart_tests"`
+	// StateDir holds the agent's own state files. Default /var/lib/server-status.
+	StateDir string `yaml:"state_dir"`
+}
+
+// SmartSchedule says when a scheduled self-test run starts. Day is a day of
+// the month (1 to 28) for monthly, or mon..sun for weekly.
+type SmartSchedule struct {
+	Every  string `yaml:"every"`
+	Day    string `yaml:"day"`
+	Window string `yaml:"window"`
+}
+
+// SmartTestsConfig configures scheduled SMART self-tests. Off unless Enabled
+// is true; the other keys are validated whenever the block is present.
+type SmartTestsConfig struct {
+	Enabled      bool          `yaml:"enabled"`
+	Type         string        `yaml:"type"`
+	Schedule     SmartSchedule `yaml:"schedule"`
+	Disks        string        `yaml:"disks"`
+	Arrays       []string      `yaml:"arrays"`
+	Exclude      []string      `yaml:"exclude"`
+	MaxParallel  int           `yaml:"max_parallel"`
+	Stagger      time.Duration `yaml:"stagger"`
+	PollInterval time.Duration `yaml:"poll_interval"`
+	RunLimit     time.Duration `yaml:"run_limit"`
+}
+
+// UnmarshalYAML reads the duration keys as text so that a day suffix works.
+func (s *SmartTestsConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var raw struct {
+		Enabled      bool          `yaml:"enabled"`
+		Type         string        `yaml:"type"`
+		Schedule     SmartSchedule `yaml:"schedule"`
+		Disks        string        `yaml:"disks"`
+		Arrays       []string      `yaml:"arrays"`
+		Exclude      []string      `yaml:"exclude"`
+		MaxParallel  int           `yaml:"max_parallel"`
+		Stagger      string        `yaml:"stagger"`
+		PollInterval string        `yaml:"poll_interval"`
+		RunLimit     string        `yaml:"run_limit"`
+	}
+	if err := unmarshal(&raw); err != nil {
+		return err
+	}
+	*s = SmartTestsConfig{Enabled: raw.Enabled, Type: raw.Type, Schedule: raw.Schedule, Disks: raw.Disks,
+		Arrays: raw.Arrays, Exclude: raw.Exclude, MaxParallel: raw.MaxParallel}
+	for _, d := range []struct {
+		key, text string
+		dst       *time.Duration
+	}{
+		{"stagger", raw.Stagger, &s.Stagger},
+		{"poll_interval", raw.PollInterval, &s.PollInterval},
+		{"run_limit", raw.RunLimit, &s.RunLimit},
+	} {
+		if d.text == "" {
+			continue
+		}
+		v, err := parseDuration(d.text)
+		if err != nil || v <= 0 {
+			return fmt.Errorf("smart_tests.%s %q: must be a positive duration such as 30s, 10m or 7d", d.key, d.text)
+		}
+		*d.dst = v
+	}
+	return nil
+}
+
+// parseDuration is time.ParseDuration plus a whole-day form such as 7d.
+func parseDuration(s string) (time.Duration, error) {
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		days, err := strconv.Atoi(n)
+		// 106751 days is the most a time.Duration can hold.
+		if err != nil || days < 0 || days > 106751 {
+			return 0, fmt.Errorf("bad day count %q", s)
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	return time.ParseDuration(s)
+}
+
+var (
+	smartWindow  = regexp.MustCompile(`^(\d{2}):(\d{2})-(\d{2}):(\d{2})$`)
+	smartWeekday = map[string]bool{"mon": true, "tue": true, "wed": true, "thu": true, "fri": true, "sat": true, "sun": true}
+)
+
+func (s SmartTestsConfig) validate() error {
+	switch s.Type {
+	case "long", "short":
+	default:
+		return fmt.Errorf("smart_tests.type %q: must be long or short", s.Type)
+	}
+	switch s.Schedule.Every {
+	case "monthly":
+		if n, err := strconv.Atoi(s.Schedule.Day); err != nil || n < 1 || n > 28 {
+			return fmt.Errorf("smart_tests.schedule.day %q: monthly needs a day of the month from 1 to 28", s.Schedule.Day)
+		}
+	case "weekly":
+		if !smartWeekday[s.Schedule.Day] {
+			return fmt.Errorf("smart_tests.schedule.day %q: weekly needs mon, tue, wed, thu, fri, sat or sun", s.Schedule.Day)
+		}
+	default:
+		return fmt.Errorf("smart_tests.schedule.every %q: must be monthly or weekly", s.Schedule.Every)
+	}
+	m := smartWindow.FindStringSubmatch(s.Schedule.Window)
+	if m == nil {
+		return fmt.Errorf("smart_tests.schedule.window %q: must look like 01:00-05:00", s.Schedule.Window)
+	}
+	for i, max := range []int{23, 59, 23, 59} {
+		if n, _ := strconv.Atoi(m[i+1]); n > max {
+			return fmt.Errorf("smart_tests.schedule.window %q: time out of range", s.Schedule.Window)
+		}
+	}
+	if m[1] == m[3] && m[2] == m[4] {
+		return fmt.Errorf("smart_tests.schedule.window %q: start and end are equal", s.Schedule.Window)
+	}
+	switch s.Disks {
+	case "all":
+	case "arrays":
+		if len(s.Arrays) == 0 {
+			return fmt.Errorf("smart_tests.arrays: must list at least one array or pool when disks is arrays")
+		}
+	default:
+		return fmt.Errorf("smart_tests.disks %q: must be all or arrays", s.Disks)
+	}
+	if s.MaxParallel < 0 {
+		return fmt.Errorf("smart_tests.max_parallel %d: must be 0 or more", s.MaxParallel)
+	}
+	return nil
 }
 
 // PanopticonConfig switches on the Panopticon agent contract: a retained
@@ -132,6 +263,9 @@ func Load(path string) (Config, error) {
 }
 
 func (c Config) validate() error {
+	if err := c.SmartTests.validate(); err != nil {
+		return err
+	}
 	if !c.Panopticon.Enabled {
 		return nil
 	}
@@ -173,6 +307,42 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Panopticon.Kind == "" {
 		c.Panopticon.Kind = "host"
+	}
+	if c.StateDir == "" {
+		c.StateDir = "/var/lib/server-status"
+	}
+	s := &c.SmartTests
+	if s.Type == "" {
+		s.Type = "long"
+	}
+	if s.Schedule.Every == "" {
+		s.Schedule.Every = "monthly"
+	}
+	if s.Schedule.Day == "" {
+		s.Schedule.Day = "1"
+		if s.Schedule.Every == "weekly" {
+			s.Schedule.Day = "sun"
+		}
+	}
+	if s.Schedule.Every == "monthly" {
+		if n, err := strconv.Atoi(s.Schedule.Day); err == nil {
+			s.Schedule.Day = strconv.Itoa(n)
+		}
+	}
+	if s.Schedule.Window == "" {
+		s.Schedule.Window = "01:00-05:00"
+	}
+	if s.Disks == "" {
+		s.Disks = "all"
+	}
+	if s.Stagger == 0 {
+		s.Stagger = 30 * time.Second
+	}
+	if s.PollInterval == 0 {
+		s.PollInterval = 10 * time.Minute
+	}
+	if s.RunLimit == 0 {
+		s.RunLimit = 7 * 24 * time.Hour
 	}
 	if c.Rsnapshot.Margin == "" {
 		c.Rsnapshot.Margin = "8h"

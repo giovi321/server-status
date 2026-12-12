@@ -50,6 +50,30 @@ func MaintenanceTopic(base, node string) string {
 // ContainersTopic is the retained container inventory of a node.
 func ContainersTopic(base, node string) string { return base + "/" + node + "/panopticon/containers" }
 
+// FeatureSmartTests is the manifest feature that announces the SMART
+// self-test topics.
+const FeatureSmartTests = "smart-tests"
+
+// WithSmartTests adds the smart-tests feature to features when the SMART
+// self-tests are enabled, and returns features unchanged otherwise.
+func WithSmartTests(features []string, enabled bool) []string {
+	if !enabled {
+		return features
+	}
+	return append(features, FeatureSmartTests)
+}
+
+// SmartResultTopic is the retained result of the last self-test of one disk.
+func SmartResultTopic(base, node, component string) string {
+	return base + "/" + node + "/panopticon/smart/result/" + component
+}
+
+// SmartEventTopic carries non-retained self-test run events.
+func SmartEventTopic(base, node string) string { return base + "/" + node + "/panopticon/smart/event" }
+
+// SmartStateTopic is the retained state of the self-test runner.
+func SmartStateTopic(base, node string) string { return base + "/" + node + "/panopticon/smart/state" }
+
 // Info is what the agent knows about itself, from its config and the host.
 type Info struct {
 	Node     string

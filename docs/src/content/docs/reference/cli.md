@@ -20,7 +20,13 @@ One subcommand follows the flags:
 |---------|-------------|
 | `maintenance on [--for 2h] [--reason text]` | Publish a retained planned-maintenance request for this node (default 1 hour). Needs the `panopticon` section enabled. See [Panopticon integration](../../integrations/panopticon/#the-maintenance-command) |
 | `maintenance off` | End the request |
+| `smart-tests plan` | Print the SMART self-test order, groups, skipped disks and next run from the config and the live system. Starts nothing, needs no running agent. See [SMART self-tests](../../metrics/smart-tests/) |
+| `smart-tests status` | Print the state file (`<state_dir>/smart-tests.json`) as JSON: the run, its disks and the unpublished results. A missing file prints a note, a corrupt file is an error and is left in place |
+| `smart-tests run [--disk sda]... [--short]` | Send `smart-test-run` to the running agent over MQTT. `--disk` is repeatable; `--short` runs a short test instead of the configured type. Refuses when `smart_tests` is not enabled |
+| `smart-tests abort` | Send `smart-test-abort` to the running agent |
 | `storage` | Print the storage topology (disks, arrays, ZFS, mounts) as JSON and exit. Needs `lsblk`, not the `panopticon` section, and never publishes. See [Panopticon integration](../../integrations/panopticon/#the-storage-command) |
+
+`smart-tests run` and `abort` publish non-retained to `<base>/<node>/cmd/<command>` on every MQTT sink, on their own connection (client id `server-status-<node>-cli`), like `maintenance`. They do not wait for the answer, which arrives on `.../cmd/<command>/result`.
 
 Flags use Go's flag parser, so both `-flag` and `--flag` forms work (for example `-once` and `--once` are equivalent). `--config` and `-c` are the same option.
 
@@ -41,6 +47,10 @@ server-status -c config.yaml --purge
 
 # Version
 server-status --version
+
+# Check the SMART self-test plan, then run a short test of one disk
+server-status -c config.yaml smart-tests plan
+server-status -c config.yaml smart-tests run --disk sda --short
 
 # Tell Panopticon this host is under planned maintenance for 90 minutes
 server-status -c config.yaml maintenance on --for 90m --reason "disk swap"
