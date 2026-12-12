@@ -358,7 +358,24 @@ func TestPublishedSmartDurationText(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := BuildPublished(cfg).SmartTests
-	if p.RunLimit != "7d" || p.Stagger != "30s" || p.PollInterval != "10m0s" {
+	if p.RunLimit != "7d" || p.Stagger != "30s" || p.PollInterval != "10m" {
 		t.Fatalf("published durations %q %q %q", p.RunLimit, p.Stagger, p.PollInterval)
+	}
+}
+
+func TestDurationText(t *testing.T) {
+	cases := map[time.Duration]string{
+		10 * time.Minute:           "10m",
+		2 * time.Hour:              "2h",
+		time.Hour + 30*time.Minute: "1h30m",
+		time.Hour + 30*time.Second: "1h0m30s",
+		30 * time.Second:           "30s",
+		1500 * time.Millisecond:    "1.5s",
+		7 * 24 * time.Hour:         "7d",
+	}
+	for d, want := range cases {
+		if got := durationText(d); got != want {
+			t.Errorf("durationText(%v) = %q, want %q", d, got, want)
+		}
 	}
 }
