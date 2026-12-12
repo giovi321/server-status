@@ -26,9 +26,9 @@ func readsEnvFile(cmd string) bool {
 var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // parseEnvValue unescapes a value the way systemd does: single quotes keep
-// everything literally; inside double quotes a backslash escapes the next
-// character and \n, \t and \r are the control characters; unquoted, a
-// backslash escapes the next character. A quote that never closes leaves the
+// everything literally; inside double quotes only \" \\ \` and \$ (and a
+// backslash before a newline) are unescaped and any other backslash sequence is
+// kept as written; unquoted, a backslash escapes the next character. A quote that never closes leaves the
 // value as written.
 func parseEnvValue(v string) string {
 	if n := len(v); n >= 2 && v[0] == '\'' && v[n-1] == '\'' {
@@ -47,22 +47,18 @@ func parseEnvValue(v string) string {
 			b.WriteByte(c)
 			continue
 		}
-		i++
-		if i == len(v) {
-			break // a lone trailing backslash
-		}
-		c = v[i]
-		if dq {
-			switch c {
-			case 'n':
-				c = '\n'
-			case 't':
-				c = '\t'
-			case 'r':
-				c = '\r'
+		if i+1 == len(v) {
+			if !dq {
+				break // a lone trailing backslash
 			}
+			b.WriteByte(c)
+			break
 		}
-		b.WriteByte(c)
+		i++
+		if dq && !strings.ContainsRune("\"\\`$\n", rune(v[i])) {
+			b.WriteByte(c) // not an escape inside double quotes: keep the backslash
+		}
+		b.WriteByte(v[i])
 	}
 	return b.String()
 }

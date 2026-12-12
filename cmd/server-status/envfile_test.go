@@ -77,12 +77,14 @@ func TestParseEnvFileUnescapes(t *testing.T) {
 		`UNQUOTED=pa\ss\\word\$x`,
 		`DQ="say \"hi\" \\ \$HOME \n done"`,
 		`SQ='raw \n \\ stays'`,
+		`DQ2="a\b x\ny \` + "`" + `tick"`,
 		`TRAIL=value\`,
 	}, "\n")
 	got := parseEnvFile(strings.NewReader(in))
 	want := map[string]string{
 		"UNQUOTED": `pass\word$x`,
-		"DQ":       "say \"hi\" \\ $HOME \n done",
+		"DQ":       `say "hi" \ $HOME \n done`, // \n stays two characters
+		"DQ2":      `a\b x\ny ` + "`" + `tick`,
 		"SQ":       `raw \n \\ stays`,
 		"TRAIL":    "value",
 	}
