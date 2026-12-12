@@ -351,3 +351,14 @@ func TestManifestHasConfigFeature(t *testing.T) {
 		t.Fatal(string(b))
 	}
 }
+
+func TestPublishedSmartDurationText(t *testing.T) {
+	cfg, err := config.Load("../config/testdata/minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := BuildPublished(cfg).SmartTests
+	if p.RunLimit != "7d" || p.Stagger != "30s" || p.PollInterval != "10m0s" {
+		t.Fatalf("published durations %q %q %q", p.RunLimit, p.Stagger, p.PollInterval)
+	}
+}

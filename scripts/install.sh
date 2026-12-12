@@ -170,6 +170,7 @@ RestartSec=15s
 TimeoutStopSec=10s
 # Sandboxing that does not block hardware access; expanded in a later reliability plan.
 ProtectHome=true
+StateDirectory=server-status
 NoNewPrivileges=false
 
 [Install]

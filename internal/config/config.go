@@ -112,7 +112,8 @@ func (s *SmartTestsConfig) UnmarshalYAML(unmarshal func(interface{}) error) erro
 func parseDuration(s string) (time.Duration, error) {
 	if n, ok := strings.CutSuffix(s, "d"); ok {
 		days, err := strconv.Atoi(n)
-		if err != nil || days < 0 {
+		// 106751 days is the most a time.Duration can hold.
+		if err != nil || days < 0 || days > 106751 {
 			return 0, fmt.Errorf("bad day count %q", s)
 		}
 		return time.Duration(days) * 24 * time.Hour, nil
@@ -321,6 +322,11 @@ func (c *Config) applyDefaults() {
 		s.Schedule.Day = "1"
 		if s.Schedule.Every == "weekly" {
 			s.Schedule.Day = "sun"
+		}
+	}
+	if s.Schedule.Every == "monthly" {
+		if n, err := strconv.Atoi(s.Schedule.Day); err == nil {
+			s.Schedule.Day = strconv.Itoa(n)
 		}
 	}
 	if s.Schedule.Window == "" {

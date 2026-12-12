@@ -249,6 +249,11 @@ func TestSmartTestsInvalid(t *testing.T) {
 		{"day zero", "smart_tests:\n  schedule:\n    day: 0\n", "smart_tests.schedule.day"},
 		{"window", "smart_tests:\n  schedule:\n    window: \"night\"\n", "smart_tests.schedule.window"},
 		{"window hour", "smart_tests:\n  schedule:\n    window: \"01:00-25:00\"\n", "smart_tests.schedule.window"},
+		{"window equal", "smart_tests:\n  schedule:\n    window: \"03:00-03:00\"\n", "smart_tests.schedule.window"},
+		{"stagger zero", "smart_tests:\n  stagger: 0s\n", "smart_tests.stagger"},
+		{"poll_interval zero days", "smart_tests:\n  poll_interval: 0d\n", "smart_tests.poll_interval"},
+		{"run_limit overflow", "smart_tests:\n  run_limit: 106752d\n", "smart_tests.run_limit"},
+		{"run_limit huge", "smart_tests:\n  run_limit: 99999999999999999999d\n", "smart_tests.run_limit"},
 		{"arrays empty", "smart_tests:\n  disks: arrays\n", "smart_tests.arrays"},
 		{"stagger", "smart_tests:\n  stagger: soon\n", "smart_tests.stagger"},
 		{"poll_interval", "smart_tests:\n  poll_interval: -5m\n", "smart_tests.poll_interval"},
@@ -282,5 +287,24 @@ func TestWeeklyDay(t *testing.T) {
 	cfg, err := loadInline(t, "smart_tests:\n  schedule:\n    every: weekly\n")
 	if err != nil || cfg.SmartTests.Schedule.Day != "sun" {
 		t.Fatalf("weekly default day: %v %+v", err, cfg.SmartTests.Schedule)
+	}
+}
+
+func TestParseDurationDayLimit(t *testing.T) {
+	if d, err := parseDuration("106751d"); err != nil || d != 106751*24*time.Hour {
+		t.Fatalf("106751d: %v %v", d, err)
+	}
+	if _, err := parseDuration("106752d"); err == nil {
+		t.Fatal("106752d accepted")
+	}
+}
+
+func TestMonthlyDayNormalised(t *testing.T) {
+	cfg, err := loadInline(t, "smart_tests:\n  schedule:\n    every: monthly\n    day: \"01\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SmartTests.Schedule.Day != "1" {
+		t.Fatalf("day %q", cfg.SmartTests.Schedule.Day)
 	}
 }
