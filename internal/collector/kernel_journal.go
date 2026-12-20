@@ -28,11 +28,13 @@ type kernelEntry struct {
 // cursor, for instance after the journal was rotated or vacuumed.
 var errCursorLost = errors.New("journal cursor lost")
 
-// journalSource reads kernel log lines of the current boot. With a non-empty
-// afterCursor it returns only the lines after that cursor. A failed read
-// returns an error and no entries, so the caller keeps what it had.
+// journalSource reads kernel log lines of the current boot and hands each one
+// to visit as it is read, so memory does not grow with the log. With a
+// non-empty afterCursor it returns only the lines after that cursor. When the
+// read fails or is cut off (context done) partway, the lines already passed to
+// visit stand: the caller continues from the last cursor it saw.
 type journalSource interface {
-	Read(ctx context.Context, afterCursor string) ([]kernelEntry, error)
+	Read(ctx context.Context, afterCursor string, visit func(kernelEntry)) error
 }
 
 func journalctlPath() string {
@@ -47,26 +49,50 @@ func journalctlPath() string {
 // execJournal runs journalctl.
 type execJournal struct{ bin string }
 
-func (j execJournal) Read(ctx context.Context, afterCursor string) ([]kernelEntry, error) {
+func (j execJournal) Read(ctx context.Context, afterCursor string, visit func(kernelEntry)) error {
 	args := []string{"-k", "-b", "0", "-o", "json", "--no-pager", "--output-fields=MESSAGE,_BOOT_ID"}
 	if afterCursor != "" {
 		args = append(args, "--after-cursor="+afterCursor)
 	}
-	var stdout, stderr bytes.Buffer
+	var stderr cappedBuffer
 	cmd := exec.CommandContext(ctx, j.bin, args...)
-	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if afterCursor != "" && strings.Contains(strings.ToLower(stderr.String()), "cursor") {
-			return nil, errCursorLost
-		}
-		return nil, fmt.Errorf("journalctl: %w", err)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("journalctl: %w", err)
 	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("journalctl: %w", err)
+	}
+	streamErr := streamJournalJSON(out, visit)
+	waitErr := cmd.Wait()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
-	return parseJournalJSON(&stdout)
+	if waitErr != nil {
+		if afterCursor != "" && strings.Contains(strings.ToLower(stderr.String()), "cursor") {
+			return errCursorLost
+		}
+		return fmt.Errorf("journalctl: %w", waitErr)
+	}
+	return streamErr
 }
+
+// cappedBuffer keeps the first 4 KiB written to it.
+type cappedBuffer struct{ b bytes.Buffer }
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if room := 4096 - c.b.Len(); room > 0 {
+		if len(p) > room {
+			c.b.Write(p[:room])
+		} else {
+			c.b.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (c *cappedBuffer) String() string { return c.b.String() }
 
 // journalRecord is one line of journalctl -o json. MESSAGE is a string, or an
 // array of bytes when it is not valid UTF-8.
@@ -77,23 +103,39 @@ type journalRecord struct {
 	Cursor   string          `json:"__CURSOR"`
 }
 
-// parseJournalJSON decodes journalctl -o json output, one object per line. A
-// line that does not decode is skipped.
+// parseJournalJSON decodes journalctl -o json output, one object per line,
+// into a slice. A line that does not decode is skipped.
 func parseJournalJSON(r io.Reader) ([]kernelEntry, error) {
 	var out []kernelEntry
+	err := streamJournalJSON(r, func(e kernelEntry) { out = append(out, e) })
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// streamJournalJSON decodes journalctl -o json output line by line and calls
+// visit for each entry, holding one line at a time. A line that does not
+// decode is skipped, which includes a last line cut off before its newline.
+func streamJournalJSON(r io.Reader, visit func(kernelEntry)) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	for {
 		line, err := br.ReadBytes('\n')
-		if len(bytes.TrimSpace(line)) > 0 {
+		if err == nil && len(bytes.TrimSpace(line)) > 0 {
 			if e, ok := decodeJournalLine(line); ok {
-				out = append(out, e)
+				visit(e)
+			}
+		} else if err == io.EOF && len(bytes.TrimSpace(line)) > 0 {
+			// A last line without a newline is complete only if it decodes.
+			if e, ok := decodeJournalLine(line); ok {
+				visit(e)
 			}
 		}
 		if err == io.EOF {
-			return out, nil
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 }

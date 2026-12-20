@@ -1,10 +1,13 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,11 +25,15 @@ type fakeJournal struct {
 	calls []string
 }
 
-func (f *fakeJournal) Read(_ context.Context, cursor string) ([]kernelEntry, error) {
+func (f *fakeJournal) Read(_ context.Context, cursor string, visit func(kernelEntry)) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, cursor)
-	return f.fn(cursor)
+	entries, err := f.fn(cursor)
+	for _, e := range entries {
+		visit(e)
+	}
+	return err
 }
 
 type fakeClock struct{ t time.Time }
@@ -376,18 +383,187 @@ func TestKernelOffWhenDisabled(t *testing.T) {
 	}
 }
 
-func TestKernelUnreadableJournalIsUnavailable(t *testing.T) {
+func TestKernelAvailableWithJournalctlEvenIfReadsFail(t *testing.T) {
 	k := newKernel(kernelCfg(), &fakeJournal{}, ataMapper{}, time.Now)
-	k.probe = func() bool { return false }
-	k.haveJournalctl = func() bool { return true }
-	if k.Available() {
-		t.Fatal("a failed probe must make the collector unavailable")
-	}
-	k = newKernel(kernelCfg(), &fakeJournal{}, ataMapper{}, time.Now)
-	k.probe = func() bool { return true }
 	k.haveJournalctl = func() bool { return true }
 	if !k.Available() {
-		t.Fatal("probe ok must be available")
+		t.Fatal("journalctl present and collector on must be available; Collect reports readable")
+	}
+	k.haveJournalctl = func() bool { return false }
+	if k.Available() {
+		t.Fatal("no journalctl binary must be unavailable")
+	}
+}
+
+func TestKernelStartupFailureThenRecovery(t *testing.T) {
+	all := loadKernelFixture(t, "boot-sde.json")
+	r := newKernelRig(t, kernelCfg(), all, 3601*time.Second+10*time.Minute)
+	r.k.haveJournalctl = func() bool { return true }
+	if !r.k.Available() {
+		t.Fatal("must be available")
+	}
+	r.j.fn = func(string) ([]kernelEntry, error) { return nil, errors.New("journalctl: exit status 1") }
+	if readable(t, r.collect(t)) {
+		t.Fatal("failing reads must publish readable false")
+	}
+	r.j.fn = func(string) ([]kernelEntry, error) { return all, nil }
+	ms := r.collect(t)
+	if !readable(t, ms) {
+		t.Fatal("recovered read must be readable")
+	}
+	wantItem(t, ms, sde, "ata_exceptions", 1)
+}
+
+func TestKernelLogsReadFailureOnStateChangeOnly(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	r := newKernelRig(t, kernelCfg(), loadKernelFixture(t, "boot-sde.json"), time.Hour)
+	r.j.fn = func(string) ([]kernelEntry, error) { return nil, errors.New("boom") }
+	for i := 0; i < 3; i++ {
+		r.collect(t)
+	}
+	if n := strings.Count(buf.String(), "kernel log"); n != 1 {
+		t.Fatalf("want one log line, got %d: %q", n, buf.String())
+	}
+	if !strings.Contains(buf.String(), "boom") {
+		t.Fatalf("log line lacks the error: %q", buf.String())
+	}
+	r.j.fn = func(string) ([]kernelEntry, error) { return nil, nil }
+	r.collect(t)
+	r.j.fn = func(string) ([]kernelEntry, error) { return nil, errors.New("boom2") }
+	r.collect(t)
+	if n := strings.Count(buf.String(), "kernel log"); n != 2 {
+		t.Fatalf("a new failure after recovery logs again: %d: %q", n, buf.String())
+	}
+}
+
+// streamJournal yields n synthetic lines through visit without holding them.
+// Line i has cursor "c<i>". atas maps a line index to an ATA message. cutAt
+// > 0 makes the read fail with a deadline after that many lines of this call.
+type streamJournal struct {
+	n     int
+	atas  map[int]string
+	t0    time.Time
+	cutAt int
+	calls []string
+}
+
+func (s *streamJournal) Read(_ context.Context, cursor string, visit func(kernelEntry)) error {
+	s.calls = append(s.calls, cursor)
+	start := 0
+	if cursor != "" {
+		i, err := strconv.Atoi(strings.TrimPrefix(cursor, "c"))
+		if err != nil {
+			return errCursorLost
+		}
+		start = i + 1
+	}
+	yielded := 0
+	for i := start; i < s.n; i++ {
+		if s.cutAt > 0 && yielded == s.cutAt {
+			return context.DeadlineExceeded
+		}
+		msg := "IN=eth0 OUT= firewall drop"
+		if m, ok := s.atas[i]; ok {
+			msg = m
+		}
+		visit(kernelEntry{Message: msg, At: s.t0.Add(time.Duration(i) * time.Millisecond), BootID: "b1", Cursor: "c" + strconv.Itoa(i)})
+		yielded++
+	}
+	return nil
+}
+
+func newStreamRig(t *testing.T, sj *streamJournal) (*Kernel, *fakeClock) {
+	t.Helper()
+	m := ataFixture(t, map[string]string{"ata5": "sde", "ata35": "sdl"}, nil)
+	m.smartComps = func() map[string]string {
+		return map[string]string{"sde": "disk-example1", "sdl": "disk-example2"}
+	}
+	sj.t0 = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	clock := &fakeClock{t: sj.t0.Add(10 * time.Hour)}
+	return newKernel(kernelCfg(), sj, m, clock.now), clock
+}
+
+func TestKernelManyLinesKeepsOnlyATAMatches(t *testing.T) {
+	sj := &streamJournal{n: 300000, atas: map[int]string{10: "ata5.00: exception Emask 0x10", 200000: "ata5: hard resetting link", 299999: "ata35.00: disable device"}}
+	k, _ := newStreamRig(t, sj)
+	ms, err := k.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantItem(t, ms, sde, "ata_exceptions", 1)
+	wantItem(t, ms, sde, "ata_link_resets", 1)
+	wantItem(t, ms, sdl, "ata_disabled", 1)
+	if k.cursor != "c299999" {
+		t.Fatalf("cursor %q", k.cursor)
+	}
+	held := 0
+	for _, c := range k.comps {
+		for i := range c.times {
+			held += len(c.times[i])
+		}
+	}
+	if held > 3 {
+		t.Fatalf("collector holds %d timestamps for 3 matches", held)
+	}
+}
+
+func TestKernelCutOffReadResumesFromLastCursor(t *testing.T) {
+	sj := &streamJournal{n: 1000, atas: map[int]string{100: "ata5.00: exception Emask 0x10", 250: "ata5: hard resetting link", 700: "ata5.00: exception Emask 0x10"}, cutAt: 300}
+	k, _ := newStreamRig(t, sj)
+	ms, _ := k.Collect(context.Background())
+	if readable(t, ms) {
+		t.Fatal("a cut off read is not readable")
+	}
+	wantItem(t, ms, sde, "ata_exceptions", 1)
+	wantItem(t, ms, sde, "ata_link_resets", 1)
+	if k.cursor != "c299" {
+		t.Fatalf("cursor after cut: %q", k.cursor)
+	}
+	sj.cutAt = 0
+	ms, _ = k.Collect(context.Background())
+	if !readable(t, ms) {
+		t.Fatal("the resumed read finished")
+	}
+	wantItem(t, ms, sde, "ata_exceptions", 2)
+	wantItem(t, ms, sde, "ata_link_resets", 1)
+	if len(sj.calls) != 2 || sj.calls[0] != "" || sj.calls[1] != "c299" {
+		t.Fatalf("calls %q", sj.calls)
+	}
+}
+
+func TestKernelOpticalDriveIsIgnored(t *testing.T) {
+	m := ataFixture(t, map[string]string{"ata5": "sde", "ata2": "sr0"}, nil)
+	m.smartComps = func() map[string]string { return map[string]string{"sde": "disk-example1"} }
+	sj := &streamJournal{n: 5, atas: map[int]string{1: "ata2.00: exception Emask 0x10", 2: "ata2: hard resetting link", 3: "ata2.00: disable device", 4: "ata5: hard resetting link"}}
+	sj.t0 = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	clock := &fakeClock{t: sj.t0.Add(time.Minute)}
+	k := newKernel(kernelCfg(), sj, m, clock.now)
+	ms, _ := k.Collect(context.Background())
+	for _, it := range ms {
+		if it.Component != "" && it.Component != sde {
+			t.Fatalf("unexpected component %q for an optical drive", it.Component)
+		}
+	}
+	wantItem(t, ms, sde, "ata_link_resets", 1)
+}
+
+func TestKernelResolvesEachPortOncePerCollect(t *testing.T) {
+	atas := map[int]string{}
+	for i := 0; i < 50; i++ {
+		atas[i] = "ata5.00: exception Emask 0x10"
+	}
+	sj := &streamJournal{n: 60, atas: atas}
+	k, _ := newStreamRig(t, sj)
+	calls := 0
+	k.res.m.smartComps = func() map[string]string {
+		calls++
+		return map[string]string{"sde": "disk-example1", "sdl": "disk-example2"}
+	}
+	k.Collect(context.Background())
+	if calls != 2 {
+		t.Fatalf("resolved %d times, want once per port (2)", calls)
 	}
 }
 

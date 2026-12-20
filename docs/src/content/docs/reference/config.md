@@ -154,7 +154,7 @@ kernel_log:
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
 | `kernel_log.enabled` | bool | `true` | `false` turns the collector off. A missing key means on |
-| `kernel_log.window` | duration | `1h` | How far back the `_recent` items count lines. Positive, at most `24h`. Accepts Go durations (`30m`) and whole days (`1d`). The agent refuses to load a config with any other value |
+| `kernel_log.window` | duration | `1h` | How far back the `_recent` items count lines. Between `5m` and `24h`. Accepts Go durations (`30m`) and whole days (`1d`). The agent refuses to load a config with any other value |
 
 The setting is published in the `config` topic as `kernel_log`, with `enabled` as the effective state.
 

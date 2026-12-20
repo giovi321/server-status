@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
+	"log"
 	"sort"
 	"strings"
 	"sync"
@@ -55,10 +55,9 @@ type Kernel struct {
 
 	smart *Smart
 
-	probe          func() bool
 	haveJournalctl func() bool
-	probeOnce      sync.Once
-	probed         bool
+	// ports caches the resolution of each port within one Collect.
+	ports map[string]ataDisk
 }
 
 // NewKernel builds the kernel log collector. The SMART collector gives the
@@ -68,11 +67,6 @@ func NewKernel(cfg config.Config, smart *Smart) *Kernel {
 	k := newKernel(cfg, execJournal{bin: bin}, newATAMapper(smart), time.Now)
 	k.smart = smart
 	k.haveJournalctl = func() bool { return bin != "" }
-	k.probe = func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return exec.CommandContext(ctx, bin, "-k", "-b", "0", "-n", "1", "-q", "--no-pager").Run() == nil
-	}
 	return k
 }
 
@@ -86,14 +80,11 @@ func (k *Kernel) SmartSource() *Smart { return k.smart }
 
 func (*Kernel) Name() string { return "kernel" }
 
-// Available is true when the collector is on and journalctl can read the
-// kernel log of this boot. The probe runs once.
+// Available is true when the collector is on and journalctl exists. A journal
+// that cannot be read is not a reason to switch the collector off: Collect
+// publishes kernel_log/readable false while reads fail.
 func (k *Kernel) Available() bool {
-	if !k.cfg.KernelLog.On() || k.haveJournalctl == nil || !k.haveJournalctl() {
-		return false
-	}
-	k.probeOnce.Do(func() { k.probed = k.probe() })
-	return k.probed
+	return k.cfg.KernelLog.On() && k.haveJournalctl != nil && k.haveJournalctl()
 }
 
 func (k *Kernel) window() time.Duration {
@@ -107,26 +98,45 @@ func (k *Kernel) Collect(ctx context.Context) ([]model.Metric, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	now := k.now()
+	k.ports = map[string]ataDisk{}
 	k.refreshPorts()
 
-	entries, err := k.src.Read(ctx, k.cursor)
+	// A read of the whole boot replaces what we hold, so a lost cursor can
+	// never double the counts. The reset happens when the first line arrives,
+	// so a read that fails before any line keeps the old counts.
+	fresh := k.cursor == ""
+	err := k.src.Read(ctx, k.cursor, func(e kernelEntry) {
+		if fresh {
+			fresh = false
+			k.comps = map[string]*kernelComp{}
+		}
+		k.apply(e)
+	})
+	was := k.readable
 	switch {
 	case err == nil:
 		k.readable = true
-		if k.cursor == "" {
-			// A read of the whole boot replaces what we hold, so a lost
-			// cursor can never double the counts.
-			k.comps = map[string]*kernelComp{}
-		}
-		k.apply(entries)
 	case errors.Is(err, errCursorLost):
 		k.readable = false
 		k.cursor = "" // the next cycle reads the whole boot
 	default:
 		k.readable = false
 	}
+	if err != nil && was {
+		log.Printf("kernel log: read failed, publishing readable=false: %v", err)
+	}
 	k.prune(now)
 	return k.metrics(now), nil
+}
+
+// resolvePort maps a port, once per Collect.
+func (k *Kernel) resolvePort(port string) ataDisk {
+	if d, ok := k.ports[port]; ok {
+		return d
+	}
+	d := k.res.resolve(port)
+	k.ports[port] = d
+	return d
 }
 
 // refreshPorts maps every ATA port now, so the disk behind a port is known
@@ -134,41 +144,44 @@ func (k *Kernel) Collect(ctx context.Context) ([]model.Metric, error) {
 func (k *Kernel) refreshPorts() {
 	present := map[string]ataDisk{}
 	for _, port := range k.res.m.ports() {
-		if d := k.res.resolve(port); strings.HasPrefix(d.Blk, "sd") {
+		if d := k.resolvePort(port); strings.HasPrefix(d.Blk, "sd") {
 			present[port] = d
 		}
 	}
 	k.present = present
 }
 
-func (k *Kernel) apply(entries []kernelEntry) {
-	for _, e := range entries {
-		if e.BootID != "" && k.boot != "" && e.BootID != k.boot {
-			k.comps = map[string]*kernelComp{}
-			k.res.reset()
-			k.refreshPorts()
-		}
-		if e.BootID != "" {
-			k.boot = e.BootID
-		}
-		if e.Cursor != "" {
-			k.cursor = e.Cursor
-		}
-		kind, port, ok := classifyATA(e.Message)
-		if !ok {
-			continue
-		}
-		d := k.res.resolve(port)
-		c := k.comps[d.Component]
-		if c == nil {
-			c = &kernelComp{}
-			k.comps[d.Component] = c
-		}
-		c.port, c.disk = port, d
-		i := kindIndex(kind)
-		c.counts[i]++
-		c.times[i] = append(c.times[i], e.At)
+func (k *Kernel) apply(e kernelEntry) {
+	if e.BootID != "" && k.boot != "" && e.BootID != k.boot {
+		k.comps = map[string]*kernelComp{}
+		k.res.reset()
+		k.ports = map[string]ataDisk{}
+		k.refreshPorts()
 	}
+	if e.BootID != "" {
+		k.boot = e.BootID
+	}
+	if e.Cursor != "" {
+		k.cursor = e.Cursor
+	}
+	kind, port, ok := classifyATA(e.Message)
+	if !ok {
+		return
+	}
+	d := k.resolvePort(port)
+	// Optical drives and other non-sd devices are not disks to watch.
+	if d.Blk != "" && !strings.HasPrefix(d.Blk, "sd") {
+		return
+	}
+	c := k.comps[d.Component]
+	if c == nil {
+		c = &kernelComp{}
+		k.comps[d.Component] = c
+	}
+	c.port, c.disk = port, d
+	i := kindIndex(kind)
+	c.counts[i]++
+	c.times[i] = append(c.times[i], e.At)
 }
 
 func (k *Kernel) prune(now time.Time) {

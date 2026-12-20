@@ -66,3 +66,15 @@ func TestParseJournalJSONSkipsBadLine(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestStreamJournalJSONIgnoresTruncatedLastLine(t *testing.T) {
+	in := `{"__CURSOR":"c1","__REALTIME_TIMESTAMP":"1000000","_BOOT_ID":"b","MESSAGE":"one"}
+{"__CURSOR":"c2","__REALTIME_TIMESTAMP":"2000000","_BOOT_ID":"b","MESS`
+	var got []kernelEntry
+	if err := streamJournalJSON(strings.NewReader(in), func(e kernelEntry) { got = append(got, e) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Cursor != "c1" {
+		t.Fatalf("got %+v", got)
+	}
+}

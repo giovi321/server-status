@@ -113,6 +113,10 @@ func (s *SmartTestsConfig) UnmarshalYAML(unmarshal func(interface{}) error) erro
 // timestamp per matched line for that long.
 const maxKernelLogWindow = 24 * time.Hour
 
+// minKernelLogWindow keeps the window above a few poll cycles, so a burst is
+// still inside it when the rules next evaluate.
+const minKernelLogWindow = 5 * time.Minute
+
 // KernelLogConfig configures the kernel log collector. It is on unless
 // Enabled is set to false, hence the pointer. Window is how far back the
 // _recent items count lines; default 1h.
@@ -138,8 +142,8 @@ func (k *KernelLogConfig) UnmarshalYAML(unmarshal func(interface{}) error) error
 		return nil
 	}
 	v, err := parseDuration(raw.Window)
-	if err != nil || v <= 0 || v > maxKernelLogWindow {
-		return fmt.Errorf("kernel_log.window %q: must be a positive duration of at most 24h, such as 30m or 1h", raw.Window)
+	if err != nil || v < minKernelLogWindow || v > maxKernelLogWindow {
+		return fmt.Errorf("kernel_log.window %q: must be between 5m and 24h, such as 30m or 1h", raw.Window)
 	}
 	k.Window = v
 	return nil

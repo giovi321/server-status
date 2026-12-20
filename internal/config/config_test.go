@@ -371,3 +371,14 @@ func TestKernelLogWindowRefusesZero(t *testing.T) {
 		}
 	}
 }
+
+func TestKernelLogWindowRefusesBelowFiveMinutes(t *testing.T) {
+	_, err := loadKernelYAML(t, "kernel_log:\n  window: 4m\n")
+	if err == nil || !strings.Contains(err.Error(), "kernel_log.window") || !strings.Contains(err.Error(), "5m") {
+		t.Fatalf("4m must be refused naming the key and the bound: %v", err)
+	}
+	cfg, err := loadKernelYAML(t, "kernel_log:\n  window: 5m\n")
+	if err != nil || cfg.KernelLog.Window != 5*time.Minute {
+		t.Fatalf("5m is the lower bound: %v %v", cfg.KernelLog.Window, err)
+	}
+}
