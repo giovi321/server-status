@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/giovi321/server-status/internal/collector"
+	"github.com/giovi321/server-status/internal/config"
 	"github.com/giovi321/server-status/internal/model"
 )
 
@@ -63,5 +65,25 @@ func TestSnapshotIsolatesPanic(t *testing.T) {
 	}
 	if !keys["x"] || !keys["y"] {
 		t.Fatalf("healthy collectors must still run despite a panicking one: %+v", keys)
+	}
+}
+
+func TestAllHasKernelAfterSmart(t *testing.T) {
+	cols := All(config.Config{})
+	smartAt, kernelAt := -1, -1
+	var sm, shared *collector.Smart
+	for i, c := range cols {
+		switch v := c.(type) {
+		case *collector.Smart:
+			smartAt, sm = i, v
+		case *collector.Kernel:
+			kernelAt, shared = i, v.SmartSource()
+		}
+	}
+	if sm == nil || sm != shared {
+		t.Fatal("the kernel collector must hold the same *Smart as the list")
+	}
+	if smartAt < 0 || kernelAt != smartAt+1 {
+		t.Fatalf("smart at %d, kernel at %d", smartAt, kernelAt)
 	}
 }

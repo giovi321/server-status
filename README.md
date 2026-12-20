@@ -58,6 +58,7 @@ Collectors, all auto-detected:
 - APT upgradable and security-update counts, and reboot-required
 - systemd failed-unit count and list
 - SMART per disk: health, temperature, wear, latest self-test result, and identity (ATA and NVMe)
+- Kernel log per disk: ATA exceptions, link resets and disabled devices, as boot totals and counts over a window
 - mdadm arrays, ZFS pools, and NVIDIA GPUs
 - Docker inventory plus a non-destructive registry-digest update scan
 - Agent last-seen heartbeat and version

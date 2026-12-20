@@ -42,6 +42,7 @@ type Config struct {
 	Rsnapshot       RsnapshotConfig   `yaml:"rsnapshot"`
 	Panopticon      PanopticonConfig  `yaml:"panopticon"`
 	SmartTests      SmartTestsConfig  `yaml:"smart_tests"`
+	KernelLog       KernelLogConfig   `yaml:"kernel_log"`
 	// StateDir holds the agent's own state files. Default /var/lib/server-status.
 	StateDir string `yaml:"state_dir"`
 }
@@ -105,6 +106,42 @@ func (s *SmartTestsConfig) UnmarshalYAML(unmarshal func(interface{}) error) erro
 		}
 		*d.dst = v
 	}
+	return nil
+}
+
+// maxKernelLogWindow bounds kernel_log.window; the collector keeps one
+// timestamp per matched line for that long.
+const maxKernelLogWindow = 24 * time.Hour
+
+// KernelLogConfig configures the kernel log collector. It is on unless
+// Enabled is set to false, hence the pointer. Window is how far back the
+// _recent items count lines; default 1h.
+type KernelLogConfig struct {
+	Enabled *bool         `yaml:"enabled"`
+	Window  time.Duration `yaml:"window"`
+}
+
+// On reports whether the collector is switched on. An absent key means on.
+func (k KernelLogConfig) On() bool { return k.Enabled == nil || *k.Enabled }
+
+// UnmarshalYAML reads the window as text so that a day suffix works.
+func (k *KernelLogConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var raw struct {
+		Enabled *bool  `yaml:"enabled"`
+		Window  string `yaml:"window"`
+	}
+	if err := unmarshal(&raw); err != nil {
+		return err
+	}
+	*k = KernelLogConfig{Enabled: raw.Enabled}
+	if raw.Window == "" {
+		return nil
+	}
+	v, err := parseDuration(raw.Window)
+	if err != nil || v <= 0 || v > maxKernelLogWindow {
+		return fmt.Errorf("kernel_log.window %q: must be a positive duration of at most 24h, such as 30m or 1h", raw.Window)
+	}
+	k.Window = v
 	return nil
 }
 
@@ -343,6 +380,9 @@ func (c *Config) applyDefaults() {
 	}
 	if s.RunLimit == 0 {
 		s.RunLimit = 7 * 24 * time.Hour
+	}
+	if c.KernelLog.Window == 0 {
+		c.KernelLog.Window = time.Hour
 	}
 	if c.Rsnapshot.Margin == "" {
 		c.Rsnapshot.Margin = "8h"

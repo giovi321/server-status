@@ -92,6 +92,13 @@ type PublishedSmartTests struct {
 	RunLimit     string                 `json:"run_limit"`
 }
 
+// PublishedKernelLog mirrors config.KernelLogConfig. Enabled is the effective
+// state: the collector is on unless the config says false.
+type PublishedKernelLog struct {
+	Enabled bool   `json:"enabled"`
+	Window  string `json:"window"`
+}
+
 // PublishedSmartSchedule mirrors config.SmartSchedule.
 type PublishedSmartSchedule struct {
 	Every  string `json:"every"`
@@ -130,6 +137,7 @@ type PublishedConfig struct {
 	Rsnapshot       PublishedRsnapshot  `json:"rsnapshot"`
 	Panopticon      PublishedPanopticon `json:"panopticon"`
 	SmartTests      PublishedSmartTests `json:"smart_tests"`
+	KernelLog       PublishedKernelLog  `json:"kernel_log"`
 	StateDir        string              `json:"state_dir"`
 }
 
@@ -169,7 +177,8 @@ func BuildPublished(c config.Config) PublishedConfig {
 			Disks: c.SmartTests.Disks, Arrays: c.SmartTests.Arrays, Exclude: c.SmartTests.Exclude,
 			MaxParallel: c.SmartTests.MaxParallel, Stagger: durationText(c.SmartTests.Stagger),
 			PollInterval: durationText(c.SmartTests.PollInterval), RunLimit: durationText(c.SmartTests.RunLimit)},
-		StateDir: c.StateDir,
+		KernelLog: PublishedKernelLog{Enabled: c.KernelLog.On(), Window: durationText(c.KernelLog.Window)},
+		StateDir:  c.StateDir,
 	}
 	if len(c.Disks) > 0 {
 		p.Disks = make(map[string]string, len(c.Disks))

@@ -118,6 +118,28 @@ The self-test entities report the newest entry of the drive's self-test log (ATA
 
 Selective tests report as `offline`, and unrecognised vendor test codes as `vendor`. The age entity needs both the test's power-on hours and the current power-on hours. Values are cached with the rest of the SMART data, so they refresh at most every 30 minutes.
 
+## Kernel log (per disk sub-device)
+
+Published by the `kernel` collector (from v1.8.0). The sub-device is the one of the `smart` items of the same disk. A mapped disk on an ATA port (kernel name `sd*`) always has all five items, at 0 when the journal has no lines for it. A port that never mapped in this boot publishes under the component `ata-<port>`, for example `ata-ata99`.
+
+| key | name | kind | state class | notes |
+|-----|------|------|-------------|-------|
+| `ata_exceptions` | ATA exceptions | sensor | `total_increasing` | `ataN: exception` lines this boot |
+| `ata_link_resets` | ATA link resets | sensor | `total_increasing` | `ataN: hard resetting link` lines this boot |
+| `ata_disabled` | ATA disabled | sensor | `total_increasing` | `ataN: disable device` lines this boot |
+| `ata_link_errors_recent` | ATA link errors recent | sensor | `measurement` | exceptions plus link resets within `kernel_log.window` |
+| `ata_disabled_recent` | ATA disabled recent | sensor | `measurement` | disabled lines within `kernel_log.window` |
+
+Attributes on both `_recent` items: `port`, `device`, `boot_id`, `exceptions`, `link_resets`, `disabled` (boot totals), `window` and `title`. The title reads like `Disk sde: +1 exception, +1 link reset in 1h (ata5, this boot: exc 1, rst 1, dead 0)`, with `Disk ata99` when the port has no disk.
+
+Host item:
+
+| key | instance | name | kind | notes |
+|-----|----------|------|------|-------|
+| `kernel_log` | `readable` | Kernel log readable | binary_sensor | `true` after a good journal read, `false` after a failed one. No `problem` class: `true` is the good state. Topic `<base>/<node>/kernel_log/readable` |
+
+The `_recent` items are what rules watch. The boot totals only grow until the next boot, except that a journal vacuum can lower them.
+
 ## mdadm (per array sub-device)
 
 | key | name | unit | kind | category | notes |

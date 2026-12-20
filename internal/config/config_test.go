@@ -308,3 +308,66 @@ func TestMonthlyDayNormalised(t *testing.T) {
 		t.Fatalf("day %q", cfg.SmartTests.Schedule.Day)
 	}
 }
+
+func loadKernelYAML(t *testing.T, body string) (Config, error) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(p, []byte("node: host1\n"+body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return Load(p)
+}
+
+func TestKernelLogDefaultsOn(t *testing.T) {
+	cfg, err := loadKernelYAML(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.KernelLog.On() || cfg.KernelLog.Window != time.Hour {
+		t.Fatalf("on=%v window=%v", cfg.KernelLog.On(), cfg.KernelLog.Window)
+	}
+}
+
+func TestKernelLogExplicitOff(t *testing.T) {
+	cfg, err := loadKernelYAML(t, "kernel_log:\n  enabled: false\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.KernelLog.On() {
+		t.Fatal("enabled: false must turn the collector off")
+	}
+	cfg, err = loadKernelYAML(t, "kernel_log:\n  window: 2h\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.KernelLog.On() || cfg.KernelLog.Window != 2*time.Hour {
+		t.Fatalf("a block without enabled stays on: %v %v", cfg.KernelLog.On(), cfg.KernelLog.Window)
+	}
+}
+
+func TestKernelLogWindowPerHost(t *testing.T) {
+	cfg, err := loadKernelYAML(t, "kernel_log:\n  window: 30m\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.KernelLog.Window != 30*time.Minute {
+		t.Fatalf("window %v", cfg.KernelLog.Window)
+	}
+	cfg, err = loadKernelYAML(t, "kernel_log:\n  window: 1d\n")
+	if err != nil || cfg.KernelLog.Window != 24*time.Hour {
+		t.Fatalf("1d is the upper bound: %v %v", cfg.KernelLog.Window, err)
+	}
+	_, err = loadKernelYAML(t, "kernel_log:\n  window: 2d\n")
+	if err == nil || !strings.Contains(err.Error(), "kernel_log.window") {
+		t.Fatalf("2d must be refused naming the key: %v", err)
+	}
+}
+
+func TestKernelLogWindowRefusesZero(t *testing.T) {
+	for _, w := range []string{"0s", "-5m", "soon"} {
+		_, err := loadKernelYAML(t, "kernel_log:\n  window: "+w+"\n")
+		if err == nil || !strings.Contains(err.Error(), "kernel_log.window") {
+			t.Fatalf("window %q: %v", w, err)
+		}
+	}
+}

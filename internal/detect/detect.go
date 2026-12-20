@@ -16,6 +16,7 @@ type collectorIface = collector.Collector
 
 // All returns every built-in collector, regardless of availability.
 func All(cfg config.Config) []collector.Collector {
+	sm := collector.NewSmart(cfg)
 	return []collector.Collector{
 		collector.CPU{},
 		collector.Memory{},
@@ -27,7 +28,8 @@ func All(cfg config.Config) []collector.Collector {
 		collector.Temperature{},
 		collector.Apt{},
 		collector.Systemd{},
-		collector.NewSmart(cfg),
+		sm,
+		collector.NewKernel(cfg, sm),
 		collector.Mdadm{},
 		collector.Gpu{},
 		collector.Zfs{},

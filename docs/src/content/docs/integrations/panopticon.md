@@ -18,6 +18,7 @@ Everything on this page is off by default. Without a `panopticon` section in the
 | Storage layout | `<base>/<node>/panopticon/storage` | yes | Draw the disk, array, volume and mount graph of this host, and map each disk to its SMART component |
 | Config | `<base>/<node>/panopticon/config` | yes | Show the agent's effective config, secrets removed, and warn when the file on disk no longer matches what the agent loaded |
 | SMART self-tests | `<base>/<node>/panopticon/smart/result/<component>`, `.../smart/event`, `.../smart/state` | result and state yes, event no | Show scheduled self-test results per disk, the run in progress and the next run. Only with `smart_tests.enabled` |
+| Kernel log items | `<base>/<node>/<disk component>/ata_link_errors_recent`, `.../ata_disabled_recent`, `<base>/<node>/kernel_log/readable` | as `retain` | Raise on ATA link errors and dropped disks within the window, titled from the item's `title` attribute, and on an unreadable kernel log. See [Kernel log](../../metrics/reference/#kernel-log-per-disk-sub-device) |
 | Refresh on demand | `<base>/<node>/cmd/refresh` (existing) | no | Ask for a fresh snapshot during triage or to confirm a recovery |
 | Issue detail | `.../attributes` (existing) | as `retain` | Show which units failed, which containers are listed, and so on |
 
@@ -179,6 +180,7 @@ Available from v1.6.0. Published retained, only when the `panopticon` section is
     "rsnapshot": {"configs": [], "stuck_after": "12h", "margin": "8h"},
     "panopticon": {"enabled": true, "kind": "host"},
     "smart_tests": {"enabled": true, "type": "long", "schedule": {"every": "monthly", "day": "15", "window": "01:00-05:00"}, "disks": "all", "max_parallel": 0, "stagger": "30s", "poll_interval": "10m", "run_limit": "7d"},
+    "kernel_log": {"enabled": true, "window": "1h"},
     "state_dir": "/var/lib/server-status"
   },
   "flags": {"interval": "60s"}
@@ -187,6 +189,7 @@ Available from v1.6.0. Published retained, only when the `panopticon` section is
 
 - `config` is built field by field from an allowlist. Sink `username`, `password` and `token`, and `control.http.token`, are never published. A sink URL is published as scheme, host and port only, without user info, path, query and fragment; a URL that cannot be parsed is left out. Values are published after `${VAR}` expansion; keep secrets in `password`, `token` or a URL's user info, path or query, none of which is published
 - `smart_tests` is the schedule block with durations as text (`30s`, `10m`, `7d`); `arrays` and `exclude` appear only when set. Panopticon reads the schedule from here
+- `kernel_log` is `{"enabled": true, "window": "1h"}`, with `enabled` as the effective state
 - `flags` carries the command-line values that shape behaviour. Today that is `interval`
 - `file_sha256` is the hash of the config file as the agent loaded it. The agent hashes the file every cycle. When the file on disk differs, it publishes again with `file_changed: true`, and again with `false` if the file returns to the loaded content. The agent has no reload, so a changed file takes effect after a restart
 - A payload with `v` above 1 is ignored as a whole

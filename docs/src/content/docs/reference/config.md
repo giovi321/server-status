@@ -21,6 +21,7 @@ The config is a single YAML file passed with `-c`. Any `${VAR}` is expanded from
 | `rsnapshot` | object | defaults below | Rsnapshot backup monitoring (see below) |
 | `state_dir` | string | `/var/lib/server-status` | Directory for the agent's own state files. Today it holds the SMART self-test run state and unpublished results (see [SMART self-tests](../../metrics/smart-tests/)). The systemd unit creates it through `StateDirectory=server-status` |
 | `smart_tests` | object | off | Scheduled SMART self-tests (see below) |
+| `kernel_log` | object | on, window `1h` | ATA link errors from the kernel log (see below) |
 | `panopticon` | object | off | Opt-in agent contract for the Panopticon monitoring core: `enabled`, `kind`, `address`, `tags`, `doc`, `container_labels`. See [Panopticon integration](../../integrations/panopticon/) |
 
 ## Sinks
@@ -140,6 +141,23 @@ The default weekly day, `sun`, can fall on the first Sunday of the month, when D
 
 The schedule is published in the `config` topic as `smart_tests` (durations as text, for example `7d`, `30s`, `10m`), so Panopticon can show it.
 
+## Kernel log
+
+The `kernel` collector counts ATA exceptions, link resets and disabled devices per disk from the kernel log. It is on by default on any host where `journalctl -k` is readable. See [Kernel log](../../metrics/reference/#kernel-log-per-disk-sub-device) for the items.
+
+```yaml
+kernel_log:
+  enabled: true
+  window: 1h
+```
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `kernel_log.enabled` | bool | `true` | `false` turns the collector off. A missing key means on |
+| `kernel_log.window` | duration | `1h` | How far back the `_recent` items count lines. Positive, at most `24h`. Accepts Go durations (`30m`) and whole days (`1d`). The agent refuses to load a config with any other value |
+
+The setting is published in the `config` topic as `kernel_log`, with `enabled` as the effective state.
+
 ## Full example
 
 ```yaml
@@ -185,4 +203,7 @@ smart_attributes: curated
 state_dir: /var/lib/server-status
 smart_tests:
   enabled: false
+
+kernel_log:
+  window: 1h
 ```

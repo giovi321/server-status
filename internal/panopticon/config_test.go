@@ -36,6 +36,7 @@ var publishedPaths = []string{
 	"panopticon.enabled", "panopticon.kind", "panopticon.address", "panopticon.tags",
 	"panopticon.doc", "panopticon.container_labels",
 	"state_dir",
+	"kernel_log.enabled", "kernel_log.window",
 	"smart_tests.enabled", "smart_tests.type", "smart_tests.schedule.every", "smart_tests.schedule.day",
 	"smart_tests.schedule.window", "smart_tests.disks", "smart_tests.arrays", "smart_tests.exclude",
 	"smart_tests.max_parallel", "smart_tests.stagger", "smart_tests.poll_interval", "smart_tests.run_limit",
@@ -91,6 +92,9 @@ func setLeaf(v reflect.Value, parts []string, set bool) {
 			return
 		}
 		switch f.Type.Kind() {
+		case reflect.Ptr:
+			// *bool: the collector default is true, so the changed value is false.
+			fv.Set(reflect.ValueOf(new(bool)))
 		case reflect.String:
 			fv.SetString("https://example.net/x")
 		case reflect.Bool:
