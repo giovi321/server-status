@@ -262,6 +262,9 @@ func (r *Runner) Step(now time.Time) (evs []Event) {
 	r.pending = nil
 
 	fresh, unmatched, terr := r.topology()
+	if terr == nil {
+		r.topologyRecovered()
+	}
 	if run := r.state.Run; run == nil || run.State != RunRunning {
 		if r.shouldStart(now) {
 			if terr != nil {
@@ -496,7 +499,9 @@ func (r *Runner) finish(now time.Time, run *Run) []Event {
 // same failure is already the last one of its stage and component, so a fault that lasts does not repeat
 // at every poll.
 func (r *Runner) fail(now time.Time, stage, component string, err error) Event {
-	if run := r.state.Run; run != nil && run.State == RunRunning {
+	// A topology fault does not mark the run: it only defers starts, and it
+	// clears itself once the topology reads whole again.
+	if run := r.state.Run; run != nil && run.State == RunRunning && stage != "topology" {
 		run.HadError = true
 	}
 	ev := Event{Kind: "runner_error", At: now, Stage: stage, Component: component}
@@ -520,6 +525,18 @@ func (r *Runner) fail(now time.Time, stage, component string, err error) Event {
 	r.lastFail[key] = msg
 	r.state.LastError = msg
 	return ev
+}
+
+// topologyPrefix starts the LastError text of a topology fault.
+const topologyPrefix = "topology: "
+
+// topologyRecovered clears a topology fault once the topology reads whole
+// again, including one kept in the saved state from before a restart.
+func (r *Runner) topologyRecovered() {
+	r.recovered("topology", "")
+	if strings.HasPrefix(r.state.LastError, topologyPrefix) {
+		r.state.LastError = ""
+	}
 }
 
 // recovered forgets the last failure of a stage and component after a

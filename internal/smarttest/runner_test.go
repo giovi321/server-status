@@ -807,6 +807,51 @@ func TestIncompleteTopologyStartsNothing(t *testing.T) {
 	}
 }
 
+// A topology fault clears LastError once the topology reads whole again,
+// before the run starts.
+func TestTopologyFaultClearsWhenWhole(t *testing.T) {
+	h := mirror2(t, nil)
+	h.src.p.Missing = []string{"zfs"}
+	h.r.Step(t0)
+	if !strings.HasPrefix(h.r.LastError(), topologyPrefix) {
+		t.Fatalf("last error = %q", h.r.LastError())
+	}
+	h.src.p.Missing = nil
+	h.r.Step(t0.Add(10 * time.Minute))
+	if h.r.LastError() != "" {
+		t.Fatalf("last error kept: %q", h.r.LastError())
+	}
+}
+
+// A topology fault during a run neither marks the run nor outlives the
+// next whole read, so the run can still end clean.
+func TestTopologyFaultDuringRunDoesNotMarkRun(t *testing.T) {
+	h := mirror2(t, nil)
+	if evs := h.r.Step(t0); len(ofKind(evs, "run_started")) != 1 {
+		t.Fatalf("events %v", kinds(evs))
+	}
+	h.src.p.Missing = []string{"zfs"}
+	h.r.Step(t0.Add(5 * time.Minute))
+	if h.r.state.Run.HadError || h.r.LastError() == "" {
+		t.Fatalf("had error %v last %q", h.r.state.Run.HadError, h.r.LastError())
+	}
+	h.src.p.Missing = nil
+	h.r.Step(t0.Add(10 * time.Minute))
+	if h.r.LastError() != "" {
+		t.Fatalf("last error kept: %q", h.r.LastError())
+	}
+}
+
+// A topology fault saved before a restart clears at the first whole read.
+func TestSavedTopologyFaultClearsAfterRestart(t *testing.T) {
+	h := mirror2(t, nil)
+	h.r.state.LastError = topologyPrefix + "storage topology incomplete: zfs source missing"
+	h.r.Step(t0.Add(-48 * time.Hour))
+	if h.r.LastError() != "" {
+		t.Fatalf("last error kept: %q", h.r.LastError())
+	}
+}
+
 func TestTopologyReadErrorStartsNothing(t *testing.T) {
 	h := mirror2(t, nil)
 	h.src.err = errors.New("lsblk failed")
