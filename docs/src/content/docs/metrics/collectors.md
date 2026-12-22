@@ -24,7 +24,7 @@ A collector is a pure reader of one data source (`/proc`, `/sys`, or a standard 
 | `network` | at least one real interface | Per-interface rx/tx rate and link state | host, per interface |
 | `temperature` | a hwmon `tempN_input` exists | Per-sensor temperature | host, per sensor |
 | `apt` | `apt-get` present | Updates, security updates, reboot-required | host |
-| `systemd` | `systemctl` present | Failed unit count and list | host |
+| `systemd` | `systemctl` present | Failed unit count and list. `systemd.exclude` patterns leave matching units out of the count (see [config](../../reference/config/#systemd)) | host |
 | `smart` | `smartctl` present and ≥1 physical disk | Per-disk health, temperature, wear, identity | one per disk |
 | `kernel` | `kernel_log.enabled` is not `false` and `journalctl` is present. An unreadable journal does not switch it off: it publishes `kernel_log/readable` as `false` | Per-disk ATA exceptions, link resets and disabled devices, boot totals and counts over a window; host `kernel_log/readable` | one per disk, shared with `smart` |
 | `mdadm` | `/proc/mdstat` has an array | Per-array state, device counts, resync | one per array |

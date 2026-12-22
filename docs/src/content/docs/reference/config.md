@@ -22,6 +22,7 @@ The config is a single YAML file passed with `-c`. Any `${VAR}` is expanded from
 | `state_dir` | string | `/var/lib/server-status` | Directory for the agent's own state files. Today it holds the SMART self-test run state and unpublished results (see [SMART self-tests](../../metrics/smart-tests/)). The systemd unit creates it through `StateDirectory=server-status` |
 | `smart_tests` | object | off | Scheduled SMART self-tests (see below) |
 | `kernel_log` | object | on, window `1h` | ATA link errors from the kernel log (see below) |
+| `systemd` | object | no exclusions | Failed-unit count exclusions (see below) |
 | `panopticon` | object | off | Opt-in agent contract for the Panopticon monitoring core: `enabled`, `kind`, `address`, `tags`, `doc`, `container_labels`. See [Panopticon integration](../../integrations/panopticon/) |
 
 ## Sinks
@@ -161,6 +162,24 @@ kernel_log:
 | `kernel_log.window` | duration | `1h` | How far back the `_recent` items count lines. Between `5m` and `24h`. Accepts Go durations (`30m`) and whole days (`1d`). The agent refuses to load a config with any other value |
 
 The setting is published in the `config` topic as `kernel_log`, with `enabled` as the effective state.
+
+## systemd
+
+```yaml
+systemd:
+  exclude:
+    - "backup-job@*.service"
+```
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `systemd.exclude` | list of strings | empty | Unit name patterns (`path.Match` globs: `*`, `?`, `[a-z]`) left out of the `systemd_failed_units` count. Matching failed units are still listed in `systemd_failed_list`, marked `(excluded)`. The agent refuses to load a config with an invalid pattern and names the key and the pattern |
+
+:::caution
+Do not use a pattern that also matches an alert handler unit. For example `backup-*@*` would also hide `backup-notify-fail@`, the unit that reports the failure, so a broken handler would never raise the count.
+:::
+
+The setting is published in the `config` topic as `systemd`.
 
 ## Full example
 

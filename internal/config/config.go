@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -43,6 +44,7 @@ type Config struct {
 	Panopticon      PanopticonConfig  `yaml:"panopticon"`
 	SmartTests      SmartTestsConfig  `yaml:"smart_tests"`
 	KernelLog       KernelLogConfig   `yaml:"kernel_log"`
+	Systemd         SystemdConfig     `yaml:"systemd"`
 	// StateDir holds the agent's own state files. Default /var/lib/server-status.
 	StateDir string `yaml:"state_dir"`
 }
@@ -327,7 +329,25 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
+// SystemdConfig configures the systemd collector. Exclude lists unit name
+// patterns (path.Match style) left out of the failed-unit count.
+type SystemdConfig struct {
+	Exclude []string `yaml:"exclude"`
+}
+
+func (s SystemdConfig) validate() error {
+	for _, p := range s.Exclude {
+		if _, err := path.Match(p, ""); err != nil {
+			return fmt.Errorf("systemd.exclude pattern %q: %v", p, err)
+		}
+	}
+	return nil
+}
+
 func (c Config) validate() error {
+	if err := c.Systemd.validate(); err != nil {
+		return err
+	}
 	if err := c.SmartTests.validate(); err != nil {
 		return err
 	}

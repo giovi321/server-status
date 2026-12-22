@@ -408,3 +408,30 @@ func TestSmartTestsLimitKeys(t *testing.T) {
 		t.Fatalf("%v %+v", err, cfg.SmartTests)
 	}
 }
+
+func writeSystemdCfg(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(p, []byte("node: host1\nsinks: []\n"+body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestSystemdExcludeLoad(t *testing.T) {
+	cfg, err := Load(writeSystemdCfg(t, "systemd:\n  exclude:\n    - \"backup-job@*.service\"\n"))
+	if err != nil || len(cfg.Systemd.Exclude) != 1 {
+		t.Fatalf("err %v cfg %v", err, cfg.Systemd)
+	}
+	cfg, err = Load(writeSystemdCfg(t, ""))
+	if err != nil || len(cfg.Systemd.Exclude) != 0 {
+		t.Fatalf("default: err %v cfg %v", err, cfg.Systemd)
+	}
+}
+
+func TestSystemdExcludeInvalidPattern(t *testing.T) {
+	_, err := Load(writeSystemdCfg(t, "systemd:\n  exclude:\n    - \"bad[\"\n"))
+	if err == nil || !strings.Contains(err.Error(), "systemd.exclude") || !strings.Contains(err.Error(), "bad[") {
+		t.Fatalf("err %v", err)
+	}
+}

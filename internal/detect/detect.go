@@ -27,7 +27,7 @@ func All(cfg config.Config) []collector.Collector {
 		&collector.Network{},
 		collector.Temperature{},
 		collector.Apt{},
-		collector.Systemd{},
+		collector.NewSystemd(cfg),
 		sm,
 		collector.NewKernel(cfg, sm),
 		collector.Mdadm{},

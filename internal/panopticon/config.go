@@ -101,6 +101,11 @@ type PublishedKernelLog struct {
 	Window  string `json:"window"`
 }
 
+// PublishedSystemd mirrors config.SystemdConfig.
+type PublishedSystemd struct {
+	Exclude []string `json:"exclude"`
+}
+
 // PublishedSmartSchedule mirrors config.SmartSchedule.
 type PublishedSmartSchedule struct {
 	Every  string `json:"every"`
@@ -140,6 +145,7 @@ type PublishedConfig struct {
 	Panopticon      PublishedPanopticon `json:"panopticon"`
 	SmartTests      PublishedSmartTests `json:"smart_tests"`
 	KernelLog       PublishedKernelLog  `json:"kernel_log"`
+	Systemd         PublishedSystemd    `json:"systemd"`
 	StateDir        string              `json:"state_dir"`
 }
 
@@ -181,6 +187,7 @@ func BuildPublished(c config.Config) PublishedConfig {
 			PollInterval: durationText(c.SmartTests.PollInterval), RunLimit: durationText(c.SmartTests.RunLimit),
 			LimitFactor: c.SmartTests.LimitFactor, LimitExtra: durationText(c.SmartTests.LimitExtra)},
 		KernelLog: PublishedKernelLog{Enabled: c.KernelLog.On(), Window: durationText(c.KernelLog.Window)},
+		Systemd:   PublishedSystemd{Exclude: append([]string{}, c.Systemd.Exclude...)},
 		StateDir:  c.StateDir,
 	}
 	if len(c.Disks) > 0 {

@@ -36,7 +36,7 @@ var publishedPaths = []string{
 	"panopticon.enabled", "panopticon.kind", "panopticon.address", "panopticon.tags",
 	"panopticon.doc", "panopticon.container_labels",
 	"state_dir",
-	"kernel_log.enabled", "kernel_log.window",
+	"kernel_log.enabled", "kernel_log.window", "systemd.exclude",
 	"smart_tests.enabled", "smart_tests.type", "smart_tests.schedule.every", "smart_tests.schedule.day",
 	"smart_tests.schedule.window", "smart_tests.disks", "smart_tests.arrays", "smart_tests.exclude",
 	"smart_tests.max_parallel", "smart_tests.stagger", "smart_tests.poll_interval", "smart_tests.run_limit",
