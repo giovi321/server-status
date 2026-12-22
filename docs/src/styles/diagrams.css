@@ -1,8 +1,89 @@
+/*
+ * Diagram tokens for the server-status docs.
+ * Derived from the logo (docs/src/assets/logo.svg): slate #495155 is the ink,
+ * pale grey #CFD0CB the rules (and the ink in dark mode), muted red #8E4449
+ * the single accent. Every inline SVG diagram reads its colours from these
+ * custom properties through the .dg classes below, so light and dark mode
+ * both come from this file.
+ */
+:root {
+  --dg-paper: #f5f5f2;
+  --dg-paper-2: #ebebe6;
+  --dg-node: #fcfcfa;
+  --dg-ink: #495155;
+  --dg-muted: #5c6366;
+  --dg-soft: #62686b;
+  --dg-rule: #cfd0cb;
+  --dg-rule-solid: #b9bbb6;
+  --dg-accent: #8e4449;
+  --dg-accent-tint: #ece2e0;
+  --dg-link: #3d6584;
+  --dg-dots: rgba(73, 81, 85, 0.10);
+  --dg-frame-border: rgba(73, 81, 85, 0.18);
+}
+
+html[data-theme="dark"] {
+  --dg-paper: #262a2d;
+  --dg-paper-2: #1f2225;
+  --dg-node: #2e3336;
+  --dg-ink: #cfd0cb;
+  --dg-muted: #a9aca8;
+  --dg-soft: #9c9f9b;
+  --dg-rule: rgba(207, 208, 203, 0.18);
+  --dg-rule-solid: rgba(207, 208, 203, 0.32);
+  --dg-accent: #cf8a8f;
+  --dg-accent-tint: #3a3033;
+  --dg-link: #8fb3d1;
+  --dg-dots: rgba(207, 208, 203, 0.08);
+  --dg-frame-border: rgba(207, 208, 203, 0.16);
+}
+
+/* SVG vocabulary: the diagrams carry these classes, never colours */
+.dg .bg { fill: var(--dg-paper); }
+.dg .dots { fill: var(--dg-dots); }
+.dg .mask { fill: var(--dg-paper); }
+.dg .rule { stroke: var(--dg-rule-solid); stroke-width: 0.8; fill: none; }
+
+.dg .n-backend { fill: var(--dg-node); stroke: var(--dg-ink); stroke-width: 1; }
+.dg .n-focal { fill: var(--dg-accent-tint); stroke: var(--dg-accent); stroke-width: 1.2; }
+.dg .n-store { fill: color-mix(in srgb, var(--dg-ink) 7%, var(--dg-paper)); stroke: var(--dg-muted); stroke-width: 1; }
+.dg .n-leaf { fill: color-mix(in srgb, var(--dg-ink) 5%, var(--dg-paper)); stroke: var(--dg-muted); stroke-width: 0.8; }
+.dg .n-external { fill: color-mix(in srgb, var(--dg-ink) 3%, var(--dg-paper)); stroke: color-mix(in srgb, var(--dg-ink) 45%, var(--dg-paper)); stroke-width: 1; }
+.dg .n-input { fill: color-mix(in srgb, var(--dg-muted) 12%, var(--dg-paper)); stroke: var(--dg-soft); stroke-width: 1; }
+.dg .n-optional { fill: var(--dg-paper); stroke: color-mix(in srgb, var(--dg-ink) 55%, var(--dg-paper)); stroke-width: 1; stroke-dasharray: 4 3; }
+.dg .boundary { fill: none; stroke: color-mix(in srgb, var(--dg-ink) 40%, var(--dg-paper)); stroke-width: 1; stroke-dasharray: 4 4; }
+.dg .tag { fill: none; stroke: color-mix(in srgb, var(--dg-ink) 40%, var(--dg-paper)); stroke-width: 0.8; }
+.dg .tag-accent { fill: none; stroke: color-mix(in srgb, var(--dg-accent) 55%, var(--dg-paper)); stroke-width: 0.8; }
+.dg .dot { fill: var(--dg-ink); }
+.dg .ring { fill: none; stroke: var(--dg-ink); stroke-width: 1; }
+
+.dg .a { fill: none; stroke: var(--dg-muted); stroke-width: 1.2; }
+.dg .a-accent { fill: none; stroke: var(--dg-accent); stroke-width: 1.4; }
+.dg .a-link { fill: none; stroke: var(--dg-link); stroke-width: 1.2; }
+.dg .dashed { stroke-dasharray: 5 4; }
+.dg .head { fill: var(--dg-muted); }
+.dg .head-accent { fill: var(--dg-accent); }
+.dg .head-link { fill: var(--dg-link); }
+
+.dg text { font-family: 'Geist', 'Inter', system-ui, sans-serif; fill: var(--dg-ink); }
+.dg .t-eyebrow { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 12px; font-weight: 500; letter-spacing: 0.16em; fill: var(--dg-soft); }
+.dg .t-title { font-family: 'Instrument Serif', Georgia, serif; font-size: 24px; fill: var(--dg-ink); }
+.dg .t-name { font-size: 16px; font-weight: 600; fill: var(--dg-ink); }
+.dg .t-sub { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 12px; fill: var(--dg-muted); }
+.dg .t-tag { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 8px; font-weight: 500; letter-spacing: 0.08em; fill: var(--dg-soft); }
+.dg .t-tag-accent { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 8px; font-weight: 500; letter-spacing: 0.08em; fill: var(--dg-accent); }
+.dg .t-label { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 12px; letter-spacing: 0.06em; fill: var(--dg-muted); }
+.dg .t-label-accent { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 12px; letter-spacing: 0.06em; fill: var(--dg-accent); }
+.dg .t-label-link { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 12px; letter-spacing: 0.06em; fill: var(--dg-link); }
+.dg .t-callout { font-family: 'Instrument Serif', Georgia, serif; font-style: italic; font-size: 16px; fill: var(--dg-muted); }
+.dg .t-legend { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 12px; fill: var(--dg-muted); }
+.dg .t-legend-head { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 12px; letter-spacing: 0.14em; fill: var(--dg-soft); }
+
 /* Diagram frame (inline SVGs) */
 .diagram-frame {
   position: relative;
-  background: #efeee5;
-  border: 1px solid rgba(28, 25, 23, 0.12);
+  background: var(--dg-paper);
+  border: 1px solid var(--dg-frame-border);
   border-radius: 8px;
   padding: 1rem;
   margin: 1.5rem 0;
@@ -12,7 +93,7 @@
 }
 
 .diagram-frame:hover {
-  border-color: rgba(28, 25, 23, 0.4);
+  border-color: color-mix(in srgb, var(--dg-ink) 50%, transparent);
 }
 
 .diagram-frame::after {
@@ -22,7 +103,7 @@
   right: 0.6rem;
   font-size: 14px;
   line-height: 1;
-  color: rgba(28, 25, 23, 0.45);
+  color: var(--dg-soft);
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.15s ease;
@@ -39,15 +120,6 @@
   max-width: 100%;
 }
 
-html[data-theme="dark"] .diagram-frame {
-  background: #2a2520;
-  border-color: rgba(250, 247, 242, 0.15);
-}
-
-html[data-theme="dark"] .diagram-frame::after {
-  color: rgba(250, 247, 242, 0.5);
-}
-
 /* Lightbox overlay */
 .diagram-lightbox {
   position: fixed;
@@ -57,7 +129,7 @@ html[data-theme="dark"] .diagram-frame::after {
   align-items: center;
   justify-content: center;
   padding: 1.5rem;
-  background: rgba(10, 8, 6, 0.96);
+  background: rgba(20, 23, 25, 0.94);
   cursor: zoom-out;
   animation: diagram-fade 0.15s ease;
 }
@@ -66,7 +138,7 @@ html[data-theme="dark"] .diagram-frame::after {
   position: relative;
   width: min(94vw, 1600px);
   max-height: 92vh;
-  background: #efeee5;
+  background: var(--dg-paper);
   border-radius: 8px;
   padding: 1.5rem;
   overflow: auto;
@@ -91,9 +163,9 @@ html[data-theme="dark"] .diagram-frame::after {
   width: 2.5rem;
   height: 2.5rem;
   border-radius: 50%;
-  background: #efeee5;
-  border: 1px solid rgba(28, 25, 23, 0.2);
-  color: #1c1917;
+  background: var(--dg-paper);
+  border: 1px solid var(--dg-frame-border);
+  color: var(--dg-ink);
   font-size: 1.1rem;
   font-family: inherit;
   cursor: pointer;
@@ -105,7 +177,7 @@ html[data-theme="dark"] .diagram-frame::after {
 }
 
 .diagram-lightbox-close:hover {
-  background: #ffffff;
+  background: var(--dg-node);
 }
 
 @keyframes diagram-fade {

@@ -185,7 +185,7 @@ Waiting for the stagger, for `max_parallel` or for the topology produces no `tes
 - `run` is `null` before the first run. `run.state` is `running` or `finished`
 - A disk `state` is `waiting`, `testing` or `done`. `progress` (percent) is set while testing, `reason` while waiting, `result` when done
 - `next_run` is the next scheduled start in the host's local time
-- `last_error` is the latest runner failure, cleared when a run finishes clean
+- `last_error` is the latest runner failure, cleared when a run finishes clean. A topology failure (text starting `topology:`) clears as soon as the topology reads whole again, also after an agent restart, and does not stop a run from finishing clean
 
 ## Connection behavior
 

@@ -65,7 +65,7 @@ A disk starts when all of these hold:
 
 A disk that cannot start waits and is checked again on each tick. When `run_limit` passes, every disk still waiting gets the result `skipped` with the reason: `busy`, `maintenance`, or `group never free`.
 
-The same topology that feeds the `storage` topic decides the groups. If it cannot be read or is incomplete, nothing starts: the agent publishes a `runner_error` with stage `topology` and tries again on the next tick, so the run starts when the topology is whole.
+The same topology that feeds the `storage` topic decides the groups. If it cannot be read or is incomplete, nothing starts: the agent publishes a `runner_error` with stage `topology` and tries again on the next tick, so the run starts when the topology is whole. A topology fault only defers starts. It does not mark the run as having had an error, and the `last_error` it sets (text starting `topology:`) clears at the next whole topology read, also when it was saved before an agent restart.
 
 ## Busy checks
 
@@ -122,6 +122,80 @@ Without the file, the agent finds tests in progress from the drives and treats t
 If the file is corrupt or comes from a newer version, the agent renames it to `smart-tests.json.corrupt-<UTC time>` and starts with an empty state, after one `runner_error` with stage `state`. A fresh state has no record of the run that was already started, so a second run can start inside the same window. If the file cannot be set aside either, the agent will not write over it: saving stays blocked until the agent restarts, reported once.
 
 ## Results
+
+Each disk of a run waits until its gates are free, tests, and ends with one result:
+
+<div class="diagram-frame">
+<svg class="dg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 496" role="img" aria-label="One disk in a SMART self-test run: it waits while a gate is closed, tests when all gates are free, is retried once after an interruption, and ends with one result: passed or failed, timeout, aborted or skipped">
+  <defs>
+    <pattern id="st-dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle class="dots" cx="1" cy="1" r="0.9"/></pattern>
+    <marker id="st-a" viewBox="0 0 8 6" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse"><polygon class="head" points="0 0, 8 3, 0 6"/></marker>
+    <marker id="st-aa" viewBox="0 0 8 6" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse"><polygon class="head-accent" points="0 0, 8 3, 0 6"/></marker>
+  </defs>
+  <rect class="bg" width="100%" height="100%"/>
+  <rect width="100%" height="100%" fill="url(#st-dots)"/>
+  <text class="t-eyebrow" x="40" y="36">SMART SELF-TESTS · ONE DISK</text>
+  <text class="t-title" x="40" y="68">A disk waits, tests, and ends with one result</text>
+  <path class="a" d="M46 200 L102 200" marker-end="url(#st-a)"/>
+  <path class="a" d="M152 168 C152 112 216 112 216 166" marker-end="url(#st-a)"/>
+  <path class="a" d="M264 200 L406 200" marker-end="url(#st-a)"/>
+  <path class="a-accent dashed" d="M488 232 C488 296 184 296 184 234" marker-end="url(#st-aa)"/>
+  <path class="a" d="M136 232 L136 360 L742 360" marker-end="url(#st-a)"/>
+  <path class="a" d="M568 200 L600 200 M600 120 L600 280"/>
+  <path class="a" d="M600 120 L742 120" marker-end="url(#st-a)"/>
+  <path class="a" d="M600 200 L742 200" marker-end="url(#st-a)"/>
+  <path class="a" d="M600 280 L742 280" marker-end="url(#st-a)"/>
+  <circle class="dot" cx="600" cy="200" r="3"/>
+  <rect class="mask" x="52" y="180" width="44" height="16" rx="2"/>
+  <text class="t-label" x="74" y="192" text-anchor="middle">START</text>
+  <rect class="mask" x="136" y="104" width="96" height="16" rx="2"/>
+  <text class="t-label" x="184" y="116" text-anchor="middle">GATE CLOSED</text>
+  <rect class="mask" x="292" y="180" width="88" height="16" rx="2"/>
+  <text class="t-label" x="336" y="192" text-anchor="middle">GATES FREE</text>
+  <rect class="mask" x="288" y="208" width="96" height="16" rx="2"/>
+  <text class="t-sub" x="336" y="220" text-anchor="middle">smartctl -t</text>
+  <rect class="mask" x="232" y="272" width="208" height="16" rx="2"/>
+  <text class="t-label-accent" x="336" y="284" text-anchor="middle">INTERRUPTED · RETRY IN 1H</text>
+  <rect class="mask" x="368" y="352" width="144" height="16" rx="2"/>
+  <text class="t-label" x="440" y="364" text-anchor="middle">RUN_LIMIT PASSED</text>
+  <rect class="mask" x="616" y="100" width="112" height="16" rx="2"/>
+  <text class="t-label" x="672" y="112" text-anchor="middle">NEW LOG ENTRY</text>
+  <rect class="mask" x="628" y="180" width="88" height="16" rx="2"/>
+  <text class="t-label" x="672" y="192" text-anchor="middle">TIME LIMIT</text>
+  <rect class="mask" x="612" y="260" width="120" height="16" rx="2"/>
+  <text class="t-label" x="672" y="272" text-anchor="middle">INTERRUPTED 2X</text>
+  <circle class="dot" cx="40" cy="200" r="6"/>
+  <rect class="n-backend" x="104" y="168" width="160" height="64" rx="8"/>
+  <text class="t-name" x="184" y="196" text-anchor="middle">Waiting</text>
+  <text class="t-sub" x="184" y="216" text-anchor="middle">checked each tick</text>
+  <rect class="n-backend" x="408" y="168" width="160" height="64" rx="8"/>
+  <text class="t-name" x="488" y="196" text-anchor="middle">Testing</text>
+  <text class="t-sub" x="488" y="216" text-anchor="middle">polled by smartctl</text>
+  <rect class="n-store" x="744" y="96" width="160" height="48" rx="8"/>
+  <text class="t-name" x="824" y="116" text-anchor="middle">Passed · failed</text>
+  <text class="t-sub" x="824" y="134" text-anchor="middle">from the log</text>
+  <rect class="n-store" x="744" y="176" width="160" height="48" rx="8"/>
+  <text class="t-name" x="824" y="196" text-anchor="middle">Timeout</text>
+  <text class="t-sub" x="824" y="214" text-anchor="middle">smartctl -X sent</text>
+  <rect class="n-store" x="744" y="256" width="160" height="48" rx="8"/>
+  <text class="t-name" x="824" y="276" text-anchor="middle">Aborted</text>
+  <text class="t-sub" x="824" y="294" text-anchor="middle">or abort command</text>
+  <rect class="n-store" x="744" y="336" width="160" height="48" rx="8"/>
+  <text class="t-name" x="824" y="356" text-anchor="middle">Skipped</text>
+  <text class="t-sub" x="824" y="374" text-anchor="middle">never started</text>
+  <text class="t-callout" x="40" y="424">A disk whose test cannot start or be read ends as error</text>
+  <line class="rule" x1="40" y1="448" x2="880" y2="448"/>
+  <text class="t-legend-head" x="40" y="480">LEGEND</text>
+  <rect class="n-backend" x="136" y="468" width="20" height="12" rx="2"/>
+  <text class="t-legend" x="164" y="480">state</text>
+  <rect class="n-store" x="232" y="468" width="20" height="12" rx="2"/>
+  <text class="t-legend" x="260" y="480">result, published once</text>
+  <line class="a" x1="448" y1="474" x2="468" y2="474"/>
+  <text class="t-legend" x="476" y="480">transition</text>
+  <line class="a-accent dashed" x1="576" y1="474" x2="596" y2="474"/>
+  <text class="t-legend" x="604" y="480">retry, once</text>
+</svg>
+</div>
 
 One result per disk per run:
 

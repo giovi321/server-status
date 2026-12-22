@@ -6,46 +6,57 @@ description: "Sub-devices for disks and docker, and nesting a VM under its host"
 server-status models two independent kinds of parent-child relationship in Home Assistant, both through the `via_device` link.
 
 <div class="diagram-frame">
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 300" role="img" aria-label="device hierarchy">
+<svg class="dg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 472" role="img" aria-label="Device hierarchy: host1 is nested under its parent hv1, and host1's disks, arrays or pools, GPUs, docker and backup configs are sub-devices of host1, every link a via_device">
   <defs>
-    <marker id="arrow-h" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#57534e"/>
-    </marker>
-    <style>
-      .b{font-family:'Geist','Inter',system-ui,sans-serif;font-weight:600;font-size:12px;fill:#1c1917;}
-      .s{font-family:'Geist Mono','SF Mono',Menlo,monospace;font-size:9px;fill:#57534e;}
-      .cap{font-family:'Instrument Serif',Georgia,serif;font-style:italic;font-size:13px;fill:#57534e;}
-    </style>
+    <pattern id="hi-dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle class="dots" cx="1" cy="1" r="0.9"/></pattern>
   </defs>
-  <rect width="100%" height="100%" fill="#faf7f2"/>
-  <rect x="380" y="24" width="220" height="52" rx="6" fill="rgba(73,81,85,0.10)" stroke="#495155" stroke-width="1.2"/>
-  <text x="490" y="46" class="b" text-anchor="middle">hv1</text>
-  <text x="490" y="63" class="s" text-anchor="middle">physical host (parent)</text>
-  <line x1="490" y1="76" x2="490" y2="108" stroke="#57534e" marker-end="url(#arrow-h)"/>
-  <text x="512" y="98" class="cap">parent:</text>
-  <rect x="380" y="110" width="220" height="52" rx="6" fill="#fff" stroke="#495155" stroke-width="1.2"/>
-  <text x="490" y="132" class="b" text-anchor="middle">host1</text>
-  <text x="490" y="149" class="s" text-anchor="middle">VM host device</text>
-  <g stroke="#57534e">
-    <line x1="430" y1="162" x2="250" y2="212" marker-end="url(#arrow-h)"/>
-    <line x1="490" y1="162" x2="490" y2="212" marker-end="url(#arrow-h)"/>
-    <line x1="550" y1="162" x2="730" y2="212" marker-end="url(#arrow-h)"/>
-  </g>
-  <rect x="150" y="214" width="200" height="52" rx="6" fill="rgba(142,68,73,0.08)" stroke="#8E4449"/>
-  <text x="250" y="236" class="b" text-anchor="middle">Disk data-1</text>
-  <text x="250" y="253" class="s" text-anchor="middle">disk sub-device</text>
-  <rect x="390" y="214" width="200" height="52" rx="6" fill="rgba(142,68,73,0.08)" stroke="#8E4449"/>
-  <text x="490" y="236" class="b" text-anchor="middle">RAID md0</text>
-  <text x="490" y="253" class="s" text-anchor="middle">array sub-device</text>
-  <rect x="630" y="214" width="200" height="52" rx="6" fill="rgba(142,68,73,0.08)" stroke="#8E4449"/>
-  <text x="730" y="236" class="b" text-anchor="middle">Docker</text>
-  <text x="730" y="253" class="s" text-anchor="middle">docker sub-device</text>
+  <rect class="bg" width="100%" height="100%"/>
+  <rect width="100%" height="100%" fill="url(#hi-dots)"/>
+  <text class="t-eyebrow" x="32" y="36">DEVICE HIERARCHY</text>
+  <text class="t-title" x="32" y="68">Every link is a via_device</text>
+  <path class="a" d="M440 160 L440 200 M440 256 L440 284 M104 284 L776 284 M104 284 L104 312 M272 284 L272 312 M440 284 L440 312 M608 284 L608 312 M776 284 L776 312"/>
+  <rect class="mask" x="448" y="172" width="56" height="16" rx="2"/>
+  <text class="t-label" x="452" y="184">PARENT</text>
+  <rect class="mask" x="156" y="276" width="64" height="16" rx="2"/>
+  <text class="t-label" x="188" y="288" text-anchor="middle">GROUPED</text>
+  <rect class="n-backend" x="368" y="104" width="144" height="56" rx="6"/>
+  <text class="t-name" x="440" y="128" text-anchor="middle">hv1</text>
+  <text class="t-sub" x="440" y="148" text-anchor="middle">parent host</text>
+  <rect class="n-focal" x="368" y="200" width="144" height="56" rx="6"/>
+  <text class="t-name" x="440" y="224" text-anchor="middle">host1</text>
+  <text class="t-sub" x="440" y="244" text-anchor="middle">this host</text>
+  <rect class="n-leaf" x="32" y="312" width="144" height="64" rx="6"/>
+  <text class="t-name" x="104" y="340" text-anchor="middle">Disk</text>
+  <text class="t-sub" x="104" y="360" text-anchor="middle">smart · kernel</text>
+  <rect class="n-leaf" x="200" y="312" width="144" height="64" rx="6"/>
+  <text class="t-name" x="272" y="340" text-anchor="middle">Array or pool</text>
+  <text class="t-sub" x="272" y="360" text-anchor="middle">mdadm · zfs</text>
+  <rect class="n-leaf" x="368" y="312" width="144" height="64" rx="6"/>
+  <text class="t-name" x="440" y="340" text-anchor="middle">GPU</text>
+  <text class="t-sub" x="440" y="360" text-anchor="middle">nvidia-smi</text>
+  <rect class="n-leaf" x="536" y="312" width="144" height="64" rx="6"/>
+  <text class="t-name" x="608" y="340" text-anchor="middle">Docker</text>
+  <text class="t-sub" x="608" y="360" text-anchor="middle">containers</text>
+  <rect class="n-leaf" x="704" y="312" width="144" height="64" rx="6"/>
+  <text class="t-name" x="776" y="340" text-anchor="middle">Backup config</text>
+  <text class="t-sub" x="776" y="360" text-anchor="middle">rsnapshot</text>
+  <text class="t-callout" x="440" y="408" text-anchor="middle">with hierarchy: flat, the sub-devices fold onto host1</text>
+  <line class="rule" x1="32" y1="428" x2="848" y2="428"/>
+  <text class="t-legend-head" x="32" y="456">LEGEND</text>
+  <rect class="n-focal" x="128" y="444" width="20" height="12" rx="2"/>
+  <text class="t-legend" x="156" y="456">this host</text>
+  <rect class="n-backend" x="256" y="444" width="20" height="12" rx="2"/>
+  <text class="t-legend" x="284" y="456">host device</text>
+  <rect class="n-leaf" x="400" y="444" width="20" height="12" rx="2"/>
+  <text class="t-legend" x="428" y="456">sub-device</text>
+  <line class="a" x1="536" y1="452" x2="556" y2="452"/>
+  <text class="t-legend" x="564" y="456">via_device link</text>
 </svg>
 </div>
 
 ## Sub-devices (things inside a host)
 
-Metrics for disks, RAID arrays, GPUs, ZFS pools, and docker are attached to their own Home Assistant device, linked back to the host with `via_device`. So a disk shows up as a device "Host 1 Disk data-1" nested under the host "Host 1", grouping all of that disk's SMART entities together.
+Metrics for disks, RAID arrays, GPUs, ZFS pools, docker, and rsnapshot configs are attached to their own Home Assistant device, linked back to the host with `via_device`. So a disk shows up as a device "Host 1 Disk data-1" nested under the host "Host 1", grouping all of that disk's SMART and kernel log entities together.
 
 This is controlled by `hierarchy`:
 
@@ -54,8 +65,8 @@ hierarchy: grouped   # default: sub-devices get their own HA device
 # hierarchy: flat    # everything folds onto the single host device
 ```
 
-- `grouped` (default) creates a sub-device per disk/array/GPU/pool plus one `Docker` sub-device
-- `flat` suppresses the split, so every SMART, RAID, GPU, pool, and docker entity lives directly on the host device
+- `grouped` (default) creates a sub-device per disk/array/GPU/pool/rsnapshot config plus one `Docker` sub-device
+- `flat` suppresses the split, so every SMART, kernel log, RAID, GPU, pool, rsnapshot, and docker entity lives directly on the host device
 
 A sub-device's `via_device` always points at its immediate host, never at a grandparent.
 
