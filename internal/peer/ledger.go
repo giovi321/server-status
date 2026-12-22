@@ -23,6 +23,8 @@ const (
 // back. Fields are exported for the JSON ledger only.
 type episode struct {
 	Start      time.Time            `json:"start"`
+	Event      string               `json:"event,omitempty"`      // id of the first problem message sent by anyone
+	FirstSent  time.Time            `json:"first_sent,omitempty"` // earliest problem message of the episode, here or elsewhere
 	Kind       VerdictKind          `json:"kind"`
 	KindSeen   time.Time            `json:"kind_seen"`            // when this observer's Step first saw Kind
 	Recovering bool                 `json:"recovering,omitempty"` // verdict is back up, recovery pending
@@ -39,10 +41,11 @@ type lateReport struct {
 // Ledger is the alerter's state on disk, so a restart neither resends nor
 // forgets an open episode. It is not safe for concurrent use.
 type Ledger struct {
-	Path     string              `json:"-"`
-	Episodes map[string]*episode `json:"episodes,omitempty"`
-	Records  []SentRecord        `json:"records,omitempty"` // last MaxRecords, newest last
-	Late     *lateReport         `json:"late,omitempty"`
+	Path     string               `json:"-"`
+	Episodes map[string]*episode  `json:"episodes,omitempty"`
+	Records  []SentRecord         `json:"records,omitempty"` // last MaxRecords, newest last
+	Closed   map[string]time.Time `json:"closed,omitempty"`  // per target, when its last episode closed
+	Late     *lateReport          `json:"late,omitempty"`
 }
 
 // OpenLedger loads the ledger at path. A missing file gives an empty ledger; a

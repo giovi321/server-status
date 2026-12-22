@@ -174,3 +174,23 @@ func verdictEqual(a, b Verdict) bool {
 		reflect.DeepEqual(norm(a.Unreachable), norm(b.Unreachable)) &&
 		reflect.DeepEqual(norm(a.AfterUp), norm(b.AfterUp))
 }
+
+func TestDecideFreshnessUsesReceivedAt(t *testing.T) {
+	obs := []string{"observer-a", "observer-b"}
+	since := agreeNow.Add(-6 * time.Minute)
+	a := obsView("observer-a", agreeNow, true, "home", StateDown, since)
+	// observer-b's own clock is far behind, but its view arrived just now.
+	b := obsView("observer-b", agreeNow, true, "home", StateDown, since)
+	b.View.At = agreeNow.Add(-time.Hour)
+	got := Decide("home", obs, map[string]Received{"observer-a": a, "observer-b": b}, agreeNow, agreeStale())
+	if got.Kind != VerdictDown {
+		t.Fatalf("old View.At, fresh receipt: %+v", got)
+	}
+	// Fresh View.At but received long ago: unreachable.
+	b = obsView("observer-b", agreeNow.Add(-time.Hour), true, "home", StateDown, since)
+	b.View.At = agreeNow
+	got = Decide("home", obs, map[string]Received{"observer-a": a, "observer-b": b}, agreeNow, agreeStale())
+	if got.Kind != VerdictDownSingle || len(got.Unreachable) != 1 || got.Unreachable[0] != "observer-b" {
+		t.Fatalf("fresh View.At, old receipt: %+v", got)
+	}
+}

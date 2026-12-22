@@ -21,7 +21,7 @@ const (
 type Verdict struct {
 	Target      string
 	Kind        VerdictKind
-	Since       time.Time // earliest Since among counting "down" statuses; zero otherwise
+	Since       time.Time // earliest Since among counting "down" statuses; zero if no down status carries one
 	Down, Up    []string  // counting observers, sorted
 	Abstain     []string  // fresh views with Controls false
 	Unreachable []string  // no view or a stale one
@@ -43,7 +43,9 @@ type Received struct {
 // before stale counts as unreachable. An observer never counts for itself as a
 // target. A counting observer is fresh, has Controls true and holds an up or
 // down status for the target; a fresh observer with Controls true but no
-// judgement for the target is in none of the lists.
+// judgement for the target is in none of the lists. Freshness uses Received.At
+// (the receiver's clock), never View.At. now is unused, kept for signature
+// stability.
 func Decide(target string, observers []string, views map[string]Received, now, stale time.Time) Verdict {
 	v := Verdict{Target: target}
 	fresh := 0

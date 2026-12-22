@@ -84,7 +84,7 @@ func TestFormatMessageVariants(t *testing.T) {
 			m:     Message{Event: "home-20260110T1143Z-r", Target: "home", Severity: SeverityPage, Kind: "recovery"},
 			v:     Verdict{Target: "home", Kind: VerdictUp, Since: t0.Add(-17*time.Minute - 20*time.Second), Up: []string{"observer-a", "observer-b"}},
 			loc:   time.UTC,
-			first: "Off-site watch: home back up after 17m0s",
+			first: "Off-site watch: home back up after 17 min",
 			has:   []string{"Up: observer-a, observer-b", "Event home-20260110T1143Z-r"},
 		},
 	}

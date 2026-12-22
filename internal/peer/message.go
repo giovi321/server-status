@@ -52,7 +52,7 @@ func FormatMessage(m Message, v Verdict, views map[string]Received, loc *time.Lo
 		return strings.Join(lines, "\n")
 	case m.Kind == KindRecovery:
 		lines = append(lines, fmt.Sprintf("%s%s back up after %s", MessagePrefix, m.Target,
-			now.Sub(v.Since).Round(time.Minute)))
+			minutes(int(now.Sub(v.Since).Round(time.Minute)/time.Minute))))
 	case v.Kind == VerdictDownSingle:
 		lines = append(lines, MessagePrefix+m.Target+" down, seen by one observer")
 	case v.Kind == VerdictPath:
@@ -66,7 +66,7 @@ func FormatMessage(m Message, v Verdict, views map[string]Received, loc *time.Lo
 	}
 
 	if !v.Since.IsZero() {
-		lines = append(lines, fmt.Sprintf("Since %s (%d min)", clock(v.Since), int(now.Sub(v.Since)/time.Minute)))
+		lines = append(lines, fmt.Sprintf("Since %s (%s)", clock(v.Since), minutes(int(now.Sub(v.Since)/time.Minute))))
 	}
 	if len(v.Down) > 0 {
 		lines = append(lines, "Down: "+strings.Join(v.Down, ", "))
@@ -104,6 +104,17 @@ func FormatMessage(m Message, v Verdict, views map[string]Received, loc *time.Lo
 	}
 	lines = append(lines, "Event "+m.Event)
 	return strings.Join(lines, "\n")
+}
+
+// minutes writes a duration in whole minutes as "17 min", "1 h" or "1 h 5 min".
+func minutes(n int) string {
+	if n < 60 {
+		return fmt.Sprintf("%d min", n)
+	}
+	if n%60 == 0 {
+		return fmt.Sprintf("%d h", n/60)
+	}
+	return fmt.Sprintf("%d h %d min", n/60, n%60)
 }
 
 func eventID(target string, start time.Time) string {

@@ -111,18 +111,21 @@ func (a *Alerter) stepTarget(now time.Time, v Verdict, views map[string]Received
 		a.syncSent(ep, v.Target, views)
 		sev, ok := ep.problemSeverity()
 		if !ok {
-			delete(a.ledger.Episodes, v.Target)
+			a.close(v.Target, now)
 			return Message{}, false
 		}
 		ep.Recovering = true
-		if a.sentElsewhere(views, v.Target, sev, KindRecovery, ep.Start) {
-			delete(a.ledger.Episodes, v.Target)
+		// A recovery record matches on target and kind only, and only from
+		// the first problem message of this episode on: a recovery cannot
+		// precede the problem it closes.
+		if a.findRecord(views, v.Target, KindRecovery, "", ep.FirstSent) != nil {
+			a.close(v.Target, now)
 			return Message{}, false
 		}
 		if !a.mayQueue(now, ep, keyRecovery, v) {
 			return Message{}, false
 		}
-		m := Message{Event: eventID(v.Target, ep.Start) + "-r", Target: v.Target, Severity: sev, Kind: KindRecovery}
+		m := Message{Event: a.eventOf(v.Target, ep) + "-r", Target: v.Target, Severity: sev, Kind: KindRecovery}
 		rv := v
 		rv.Since = ep.Start
 		m.Text = FormatMessage(m, rv, views, a.loc)
@@ -143,6 +146,8 @@ func (a *Alerter) stepTarget(now time.Time, v Verdict, views map[string]Received
 			ep.Recovering = false
 			delete(ep.Due, keyRecovery)
 		}
+		// Known limit: a kind that oscillates (down_single <-> path) restarts
+		// its hold on every change.
 		if ep.Kind != v.Kind {
 			ep.Kind = v.Kind
 			ep.KindSeen = now
@@ -177,7 +182,7 @@ func (a *Alerter) stepTarget(now time.Time, v Verdict, views map[string]Received
 		if want == "" || !a.mayQueue(now, ep, want, v) {
 			return Message{}, false
 		}
-		m := Message{Event: eventID(v.Target, ep.Start), Target: v.Target, Severity: sev, Kind: KindProblem}
+		m := Message{Event: a.eventOf(v.Target, ep), Target: v.Target, Severity: sev, Kind: KindProblem}
 		fv := v
 		if v.Kind == VerdictDown {
 			fv.AfterUp = a.afterUp(v.Target, views)
@@ -241,32 +246,67 @@ func (a *Alerter) position(v Verdict) int {
 	return -1
 }
 
-// syncSent marks the episode's problem messages that another observer has
-// published as sent.
+// syncSent adopts the episode's problem messages that another observer has
+// published as sent. A problem record belongs to this episode when it is no
+// older than the episode start minus recordSlack and not older than the
+// target's previous episode close, so records of a closed episode never
+// suppress the next one.
 func (a *Alerter) syncSent(ep *episode, target string, views map[string]Received) {
+	from := ep.Start.Add(-recordSlack)
+	if c := a.ledger.Closed[target]; c.After(from) {
+		from = c
+	}
 	for _, sev := range []Severity{SeverityPage, SeverityNotice} {
 		key := problemKey(sev)
-		if ep.Sent[key] == "" && a.sentElsewhere(views, target, sev, KindProblem, ep.Start) {
+		if ep.Sent[key] != "" {
+			continue
+		}
+		if rec := a.findRecord(views, target, KindProblem, sev, from); rec != nil {
 			ep.Sent[key] = sentElsewhere
+			ep.noteSent(rec.Event, rec.At)
 		}
 	}
 }
 
-// sentElsewhere reports whether another observer's view (fresh or stale)
-// carries a record for this target, severity and kind from this episode.
-func (a *Alerter) sentElsewhere(views map[string]Received, target string, sev Severity, kind string, start time.Time) bool {
-	from := start.Add(-recordSlack)
+// findRecord returns the earliest record in another observer's view (fresh or
+// stale) for target and kind with At at or after from; sev "" matches any
+// severity.
+func (a *Alerter) findRecord(views map[string]Received, target, kind string, sev Severity, from time.Time) *SentRecord {
+	var found *SentRecord
 	for o, r := range views {
 		if o == a.self || r.View.Observer == a.self {
 			continue
 		}
-		for _, rec := range r.View.Sent {
-			if rec.Target == target && rec.Severity == sev && rec.Kind == kind && !rec.At.Before(from) {
-				return true
+		for i := range r.View.Sent {
+			rec := r.View.Sent[i]
+			if rec.Target != target || rec.Kind != kind || (sev != "" && rec.Severity != sev) || rec.At.Before(from) {
+				continue
+			}
+			if found == nil || rec.At.Before(found.At) {
+				found = &rec
 			}
 		}
 	}
-	return false
+	return found
+}
+
+// close ends target's episode at now and remembers when, to bound record
+// matching for the next episode.
+func (a *Alerter) close(target string, now time.Time) {
+	delete(a.ledger.Episodes, target)
+	if a.ledger.Closed == nil {
+		a.ledger.Closed = map[string]time.Time{}
+	}
+	a.ledger.Closed[target] = now
+}
+
+// eventOf is the episode's event id: the id of its first problem message sent
+// by anyone, so every observer uses the same one, else one derived from start.
+func (a *Alerter) eventOf(target string, ep *episode) string {
+	if ep.Event != "" {
+		return ep.Event
+	}
+	return eventID(target, ep.Start)
 }
 
 // afterUp returns target's after-targets when this observer's own view sees
@@ -303,7 +343,9 @@ func (a *Alerter) SelfControls(now time.Time, ok bool) []Message {
 		if l.Late.End.IsZero() {
 			return nil
 		}
-		// A new abstention while a report is pending: still send the pending one.
+		// Controls failing again while a report is still unsent: the new
+		// abstention is folded away and the pending report still goes out;
+		// tracking resumes after MarkSent (accepted limit).
 	} else if l.Late != nil && l.Late.End.IsZero() {
 		if now.Sub(l.Late.Start) < a.timing.LateReportMin {
 			l.Late = nil
@@ -337,9 +379,12 @@ func (a *Alerter) MarkSent(m Message, at time.Time) error {
 			key := problemKey(m.Severity)
 			ep.Sent[key] = sentHere
 			delete(ep.Due, key)
+			ep.noteSent(m.Event, at)
 		}
 	case KindRecovery:
-		delete(l.Episodes, m.Target)
+		if l.Episodes[m.Target] != nil {
+			a.close(m.Target, at)
+		}
 	case KindLateReport:
 		if l.Late != nil && !l.Late.End.IsZero() {
 			l.Late = nil
@@ -351,6 +396,17 @@ func (a *Alerter) MarkSent(m Message, at time.Time) error {
 // Records returns the last sent records, newest last, for the outgoing view.
 func (a *Alerter) Records() []SentRecord {
 	return append([]SentRecord(nil), a.ledger.Records...)
+}
+
+// noteSent records a problem message of the episode sent at at: the first one
+// fixes the episode's event id and the earliest send time.
+func (ep *episode) noteSent(event string, at time.Time) {
+	if ep.Event == "" {
+		ep.Event = event
+	}
+	if ep.FirstSent.IsZero() || at.Before(ep.FirstSent) {
+		ep.FirstSent = at
+	}
 }
 
 func problemKey(sev Severity) string { return KindProblem + "/" + string(sev) }

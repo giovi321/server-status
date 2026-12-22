@@ -222,7 +222,7 @@ func TestAlerterRecoveryOnce(t *testing.T) {
 	if len(got) != 1 || got[0].Kind != "recovery" || got[0].Event != page[0].Event+"-r" || got[0].Severity != SeverityPage {
 		t.Fatalf("recovery: %+v", got)
 	}
-	if !strings.HasPrefix(got[0].Text, "Off-site watch: home back up after 5m0s") {
+	if !strings.HasPrefix(got[0].Text, "Off-site watch: home back up after 5 min") {
 		t.Fatalf("text: %q", got[0].Text)
 	}
 }
@@ -432,5 +432,113 @@ func TestLedgerMissingFileIsEmpty(t *testing.T) {
 	l, err := OpenLedger(filepath.Join(t.TempDir(), "none.json"))
 	if err != nil || len(l.Records) != 0 {
 		t.Fatalf("got %+v, %v", l, err)
+	}
+}
+
+// viewsWith returns twoViews where observer-a abstains (controls false).
+func viewsAbstainA(now time.Time, sentA ...SentRecord) map[string]Received {
+	v := twoViews(now, sentA...)
+	ra := v["observer-a"]
+	ra.View.Controls = false
+	v["observer-a"] = ra
+	return v
+}
+
+func TestAlerterFlapAfterRecoveryPagesAgain(t *testing.T) {
+	h := newHarness(t, "observer-b")
+	down := verdict("home", VerdictDown, at(-3), both, nil, nil)
+	up := verdict("home", VerdictUp, time.Time{}, nil, both, nil)
+	oldPage := SentRecord{Event: "home-20260110T1157Z", Target: "home", Severity: SeverityPage, Kind: "problem", At: at(0)}
+	oldRec := SentRecord{Event: "home-20260110T1157Z-r", Target: "home", Severity: SeverityPage, Kind: "recovery", At: at(5)}
+	var got []Message
+	got = append(got, h.step(at(0), []Verdict{down}, twoViews(at(0), oldPage), false)...)
+	got = append(got, h.step(at(5), []Verdict{up}, twoViews(at(5), oldPage, oldRec), false)...)
+	if len(got) != 0 {
+		t.Fatalf("first episode: observer-b sent %+v", got)
+	}
+	// Back down within 10 minutes; observer-a abstains but its view still
+	// carries the old page and recovery records.
+	single := verdict("home", VerdictDownSingle, at(7), []string{"observer-b"}, nil, []string{"observer-a"})
+	for i := 8; i <= 20; i++ {
+		msgs := h.step(at(i), []Verdict{single}, viewsAbstainA(at(i), oldPage, oldRec), false)
+		if i < 13 && len(msgs) != 0 {
+			t.Fatalf("+%dm: %+v", i, msgs)
+		}
+		if i == 13 && (len(msgs) != 1 || msgs[0].Severity != SeverityPage || msgs[0].Event != "home-20260110T1207Z") {
+			t.Fatalf("+13m: want page, got %+v", msgs)
+		}
+		got = append(got, msgs...)
+	}
+	upB := verdict("home", VerdictUp, time.Time{}, nil, []string{"observer-b"}, []string{"observer-a"})
+	var rec []Message
+	for i := 21; i <= 30; i++ {
+		rec = append(rec, h.step(at(i), []Verdict{upB}, viewsAbstainA(at(i), oldPage, oldRec), false)...)
+	}
+	if len(rec) != 1 || rec[0].Kind != "recovery" || rec[0].Event != "home-20260110T1207Z-r" {
+		t.Fatalf("recovery: %+v", rec)
+	}
+}
+
+func TestAlerterRecoveryRecordAnySeverity(t *testing.T) {
+	h := newHarness(t, "observer-b")
+	down := verdict("home", VerdictDown, at(-3), both, nil, nil)
+	up := verdict("home", VerdictUp, time.Time{}, nil, both, nil)
+	page := SentRecord{Event: "home-20260110T1157Z", Target: "home", Severity: SeverityPage, Kind: "problem", At: at(0)}
+	rec := SentRecord{Event: "home-20260110T1157Z-r", Target: "home", Severity: SeverityNotice, Kind: "recovery", At: at(3)}
+	var got []Message
+	got = append(got, h.step(at(0), []Verdict{down}, twoViews(at(0), page), false)...)
+	got = append(got, h.step(at(2), []Verdict{up}, twoViews(at(2), page), false)...)
+	for i := 3; i <= 10; i++ {
+		got = append(got, h.step(at(i), []Verdict{up}, twoViews(at(i), page, rec), false)...)
+	}
+	if len(got) != 0 {
+		t.Fatalf("observer-b sent: %+v", got)
+	}
+}
+
+func TestAlerterAdoptsOtherObserversEventID(t *testing.T) {
+	h := newHarness(t, "observer-b")
+	down := verdict("home", VerdictDown, at(-3), both, nil, nil)
+	up := verdict("home", VerdictUp, time.Time{}, nil, both, nil)
+	// observer-a derived its id from a Since one minute earlier.
+	page := SentRecord{Event: "home-20260110T1156Z", Target: "home", Severity: SeverityPage, Kind: "problem", At: at(0)}
+	if msgs := h.step(at(0), []Verdict{down}, twoViews(at(0), page), false); len(msgs) != 0 {
+		t.Fatalf("t0: %+v", msgs)
+	}
+	var got []Message
+	for i := 2; i <= 6; i++ {
+		got = append(got, h.step(at(i), []Verdict{up}, twoViews(at(i), page), false)...)
+	}
+	if len(got) != 1 || got[0].Event != "home-20260110T1156Z-r" {
+		t.Fatalf("recovery: %+v", got)
+	}
+}
+
+func TestAlerterHomeDownBothSee(t *testing.T) {
+	for _, arrive := range []int{4, 5} {
+		h := newHarness(t, "observer-b")
+		path := verdict("home", VerdictPath, at(1), []string{"observer-b"}, []string{"observer-a"}, nil)
+		down := verdict("home", VerdictDown, at(1), both, nil, nil)
+		page := SentRecord{Event: "home-20260110T1201Z", Target: "home", Severity: SeverityPage, Kind: "problem", At: at(4)}
+		var got []Message
+		got = append(got, h.step(at(3), []Verdict{path}, twoViews(at(3)), false)...)
+		for i := 4; i <= 20; i++ {
+			views := twoViews(at(i))
+			if i >= arrive {
+				views = twoViews(at(i), page)
+			}
+			got = append(got, h.step(at(i), []Verdict{down}, views, false)...)
+		}
+		if len(got) != 0 {
+			t.Fatalf("record arriving at +%dm: observer-b sent %+v", arrive, got)
+		}
+	}
+}
+
+func TestFormatMinutes(t *testing.T) {
+	for n, want := range map[int]string{0: "0 min", 17: "17 min", 60: "1 h", 65: "1 h 5 min", 130: "2 h 10 min"} {
+		if got := minutes(n); got != want {
+			t.Fatalf("minutes(%d) = %q, want %q", n, got, want)
+		}
 	}
 }
