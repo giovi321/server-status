@@ -499,3 +499,63 @@ func TestScenarioDifferentIntervalsHomeDownStaysDown(t *testing.T) {
 		t.Fatalf("observer-b first down at %ds, want 210s", firstDown)
 	}
 }
+
+// pathHeldScenario runs a path event on home where only downSide fails it,
+// from minute 1 to 34, with no Panopticon target, and returns the messages up
+// to minute 42.
+func pathHeldScenario(t *testing.T, downSide string, script scScript) []scSent {
+	t.Helper()
+	script.noPanTgt = true
+	script.probeFails = func(o string, m int, probe string) bool {
+		return o == downSide && homeSite(probe) && between(m, 1, 34)
+	}
+	return newScenario(t, script).run(42)
+}
+
+func TestScenarioPathDownSideRestartHoldsRecovery(t *testing.T) {
+	// observer-a is the down side and restarts at minute 20: its tracker
+	// starts unknown, so for a few minutes only observer-b counts, and sees
+	// home up. That partial up must neither recover nor open a new episode.
+	got := pathHeldScenario(t, "observer-a", scScript{restartAt: 20})
+	assertSent(t, got, []scSent{
+		{18, "observer-a", lines(
+			"Off-site watch: path problem to home",
+			"Since "+clk(1)+" (17 min)",
+			"Down: observer-a",
+			"Up: observer-b",
+			"observer-a still reaches: observer-b, controls",
+			"observer-b still reaches: home, observer-a, panopticon, tunnel, controls",
+			"Event home-20260110T1201Z")},
+		{35, "observer-a", lines(
+			"Off-site watch: home back up after 34 min",
+			"Since "+clk(1)+" (34 min)",
+			"Up: observer-a, observer-b",
+			"observer-a still reaches: home, observer-b, panopticon, tunnel, controls",
+			"observer-b still reaches: home, observer-a, panopticon, tunnel, controls",
+			"Event home-20260110T1201Z-r")},
+	})
+}
+
+func TestScenarioPathDownSideStaleHoldsRecovery(t *testing.T) {
+	// observer-b is the down side; swaps fail from minute 20 to 23, so each
+	// side's copy of the other's view goes stale and observer-a alone sees
+	// home up. That partial up must neither recover nor open a new episode.
+	got := pathHeldScenario(t, "observer-b", scScript{swapFails: func(m int) bool { return between(m, 20, 23) }})
+	assertSent(t, got, []scSent{
+		{18, "observer-a", lines(
+			"Off-site watch: path problem to home",
+			"Since "+clk(1)+" (17 min)",
+			"Down: observer-b",
+			"Up: observer-a",
+			"observer-a still reaches: home, observer-b, panopticon, tunnel, controls",
+			"observer-b still reaches: observer-a, controls",
+			"Event home-20260110T1201Z")},
+		{35, "observer-a", lines(
+			"Off-site watch: home back up after 34 min",
+			"Since "+clk(1)+" (34 min)",
+			"Up: observer-a, observer-b",
+			"observer-a still reaches: home, observer-b, panopticon, tunnel, controls",
+			"observer-b still reaches: home, observer-a, panopticon, tunnel, controls",
+			"Event home-20260110T1201Z-r")},
+	})
+}

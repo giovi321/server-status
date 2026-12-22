@@ -31,6 +31,12 @@ type episode struct {
 	UpAt       time.Time            `json:"up_at,omitempty"`      // when the target came back up, set when Recovering starts
 	Due        map[string]time.Time `json:"due,omitempty"`        // message key -> step it first became due here
 	Sent       map[string]string    `json:"sent,omitempty"`       // message key -> sentHere or sentElsewhere
+	// DownSeen lists every observer counted down at any step of the episode,
+	// sorted; an up verdict closes the episode only once all of them count up.
+	DownSeen []string `json:"down_seen,omitempty"`
+	// MissingSince is the first up step at which a DownSeen observer did not
+	// count up; zero while none is missing.
+	MissingSince time.Time `json:"missing_since,omitempty"`
 }
 
 // lateReport is this observer's own abstention, open or waiting to be reported.

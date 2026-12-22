@@ -681,3 +681,82 @@ func TestAlerterDryRunRecordsStayLocal(t *testing.T) {
 		t.Fatalf("ledger after restart: %+v", h2.a.ledger.Records)
 	}
 }
+
+func TestAlerterPartialUpHeldThenCloses(t *testing.T) {
+	// home down for both and paged by observer-b (rank 2, after its wait);
+	// then only observer-b counts it up. observer-b holds that partial up as
+	// unknown for 15 minutes, then recovers.
+	h := newHarness(t, "observer-b")
+	since := at(-3)
+	sent := 0
+	for m := 0; m <= 2; m++ {
+		sent += len(h.step(at(m), []Verdict{verdict("home", VerdictDown, since, both, nil, nil)}, twoViews(at(m)), false))
+	}
+	if sent != 1 {
+		t.Fatalf("pages: %d", sent)
+	}
+	partial := verdict("home", VerdictUp, time.Time{}, nil, []string{"observer-b"}, []string{"observer-a"})
+	for m := 3; m <= 18; m++ {
+		if msgs := h.step(at(m), []Verdict{partial}, upViews(at(m), at(3)), false); len(msgs) != 0 {
+			t.Fatalf("minute %d: partial up sent %+v", m, msgs)
+		}
+		if h.a.ledger.Episodes["home"] == nil {
+			t.Fatalf("minute %d: partial up closed the episode", m)
+		}
+	}
+	// Missing for more than 15 minutes: the partial up recovers normally.
+	msgs := h.step(at(19), []Verdict{partial}, upViews(at(19), at(3)), false)
+	if len(msgs) != 1 || msgs[0].Kind != KindRecovery {
+		t.Fatalf("minute 19: %+v", msgs)
+	}
+}
+
+func TestAlerterPartialUpClockResetsOnDown(t *testing.T) {
+	h := newHarness(t, "observer-a")
+	since := at(-3)
+	h.step(at(0), []Verdict{verdict("home", VerdictDown, since, both, nil, nil)}, twoViews(at(0)), false)
+	partial := verdict("home", VerdictUp, time.Time{}, nil, []string{"observer-b"}, nil)
+	h.step(at(1), []Verdict{partial}, upViews(at(1), at(1)), false)
+	// Back down at minute 10 restarts the missing clock.
+	h.step(at(10), []Verdict{verdict("home", VerdictDown, since, both, nil, nil)}, twoViews(at(10)), false)
+	if msgs := h.step(at(20), []Verdict{partial}, upViews(at(20), at(20)), false); len(msgs) != 0 {
+		t.Fatalf("minute 20: %+v", msgs)
+	}
+	// Every observer counted down is back up: recovery at once.
+	full := verdict("home", VerdictUp, time.Time{}, nil, both, nil)
+	if msgs := h.step(at(21), []Verdict{full}, upViews(at(21), at(21)), false); len(msgs) != 1 || msgs[0].Kind != KindRecovery {
+		t.Fatalf("minute 21: %+v", msgs)
+	}
+}
+
+func TestLedgerWithoutDownSeenLoads(t *testing.T) {
+	// A ledger written before down_seen existed: its episode closes on the
+	// first up verdict, as before.
+	path := filepath.Join(t.TempDir(), "ledger.json")
+	old := `{"episodes":{"home":{"start":"2026-01-10T11:57:00Z","event":"home-20260110T1157Z","first_sent":"2026-01-10T12:00:00Z","kind":"down","kind_seen":"2026-01-10T12:00:00Z","sent":{"problem/page":"here"}}}}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessAt(t, "observer-b", path)
+	ep := h.a.ledger.Episodes["home"]
+	if ep == nil || len(ep.DownSeen) != 0 || !ep.MissingSince.IsZero() {
+		t.Fatalf("episode: %+v", ep)
+	}
+	partial := verdict("home", VerdictUp, time.Time{}, nil, []string{"observer-b"}, nil)
+	if msgs := h.step(at(5), []Verdict{partial}, upViews(at(5), at(5)), false); len(msgs) != 1 || msgs[0].Kind != KindRecovery {
+		t.Fatalf("recovery: %+v", msgs)
+	}
+}
+
+func TestLedgerKeepsDownSeen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.json")
+	h := newHarnessAt(t, "observer-a", path)
+	h.step(at(0), []Verdict{verdict("home", VerdictDownSingle, at(0), []string{"observer-b"}, nil, nil)}, twoViews(at(0)), false)
+	h.step(at(1), []Verdict{verdict("home", VerdictDown, at(0), both, nil, nil)}, twoViews(at(1)), false)
+	h.step(at(2), []Verdict{verdict("home", VerdictUp, time.Time{}, nil, []string{"observer-b"}, nil)}, upViews(at(2), at(2)), false)
+	h2 := newHarnessAt(t, "observer-a", path)
+	ep := h2.a.ledger.Episodes["home"]
+	if ep == nil || strings.Join(ep.DownSeen, ",") != "observer-a,observer-b" || !ep.MissingSince.Equal(at(2)) {
+		t.Fatalf("reloaded episode: %+v", ep)
+	}
+}

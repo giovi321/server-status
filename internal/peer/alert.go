@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"slices"
 	"sort"
 	"time"
 )
@@ -30,6 +31,10 @@ const recordSlack = 10 * time.Minute
 // recoverySlack is how far before this episode's first problem message a
 // recovery record from another observer still counts, to absorb clock skew.
 const recoverySlack = 2 * time.Minute
+
+// partialUpHold is how long an up verdict that lacks an observer counted down
+// earlier in the episode is held as unknown before it closes the episode.
+const partialUpHold = 15 * time.Minute
 
 // Message keys within an episode.
 const (
@@ -112,6 +117,12 @@ func (a *Alerter) stepTarget(now time.Time, v Verdict, views map[string]Received
 		if ep == nil {
 			return Message{}, false
 		}
+		if ep.heldPartialUp(now, v) {
+			// An observer that saw the target down is not back up yet: it
+			// restarted, abstains or its view went stale. Treat the step as
+			// unknown, so the other observers alone do not recover it.
+			return Message{}, false
+		}
 		a.syncSent(ep, v.Target, views)
 		sev, ok := ep.problemSeverity()
 		if !ok {
@@ -166,6 +177,7 @@ func (a *Alerter) stepTarget(now time.Time, v Verdict, views map[string]Received
 			ep.Kind = v.Kind
 			ep.KindSeen = now
 		}
+		ep.noteDown(v.Down)
 		a.syncSent(ep, v.Target, views)
 
 		var sev Severity
@@ -457,6 +469,37 @@ func (ep *episode) noteSent(event string, at time.Time) {
 	if ep.FirstSent.IsZero() || at.Before(ep.FirstSent) {
 		ep.FirstSent = at
 	}
+}
+
+// noteDown adds the observers counting the target down to the episode's
+// DownSeen, and clears MissingSince: the episode is plainly still open.
+func (ep *episode) noteDown(down []string) {
+	ep.MissingSince = time.Time{}
+	for _, o := range down {
+		i := sort.SearchStrings(ep.DownSeen, o)
+		if i < len(ep.DownSeen) && ep.DownSeen[i] == o {
+			continue
+		}
+		ep.DownSeen = append(ep.DownSeen, "")
+		copy(ep.DownSeen[i+1:], ep.DownSeen[i:])
+		ep.DownSeen[i] = o
+	}
+}
+
+// heldPartialUp reports whether the up verdict v must be held as unknown: an
+// observer in DownSeen does not count up in v, and has been missing for no
+// more than partialUpHold. Past that the partial up closes the episode.
+func (ep *episode) heldPartialUp(now time.Time, v Verdict) bool {
+	for _, o := range ep.DownSeen {
+		if !slices.Contains(v.Up, o) {
+			if ep.MissingSince.IsZero() {
+				ep.MissingSince = now
+			}
+			return now.Sub(ep.MissingSince) <= partialUpHold
+		}
+	}
+	ep.MissingSince = time.Time{}
+	return false
 }
 
 func problemKey(sev Severity) string { return KindProblem + "/" + string(sev) }
