@@ -40,8 +40,16 @@ type WGShow func(ctx context.Context, iface string) (string, error)
 
 // ExecWGShow runs `wg show <iface> latest-handshakes`.
 func ExecWGShow(ctx context.Context, iface string) (string, error) {
-	out, err := exec.CommandContext(ctx, "wg", "show", iface, "latest-handshakes").Output()
+	cmd := exec.CommandContext(ctx, "wg", "show", iface, "latest-handshakes")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
 	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			if line, _, _ := strings.Cut(strings.TrimSpace(string(ee.Stderr)), "\n"); line != "" {
+				return "", fmt.Errorf("wg show %s: %w: %s", iface, err, line)
+			}
+		}
 		return "", fmt.Errorf("wg show %s: %w", iface, err)
 	}
 	return string(out), nil
@@ -69,7 +77,7 @@ func NewProbe(p config.PeerProbe, r *net.Resolver, wg WGShow) (Probe, error) {
 		if max <= 0 {
 			max = defaultHandshakeAge
 		}
-		return &wgProbe{name: label(p.Name, "wg "+p.Interface), iface: p.Interface, key: p.PeerKey, max: max, show: wg}, nil
+		return &wgProbe{name: label(p.Name, "wg "+p.Interface), iface: p.Interface, key: p.PeerKey, max: max, show: wg, now: time.Now}, nil
 	}
 	return nil, fmt.Errorf("unknown probe type %q", p.Type)
 }
@@ -193,6 +201,7 @@ type wgProbe struct {
 	name, iface, key string
 	max              time.Duration
 	show             WGShow
+	now              func() time.Time
 }
 
 func (w *wgProbe) Name() string { return w.name }
@@ -214,7 +223,7 @@ func (w *wgProbe) Check(ctx context.Context) error {
 		if unix == 0 {
 			return errors.New("no handshake")
 		}
-		age := time.Duration(time.Now().Unix()-unix) * time.Second
+		age := time.Duration(w.now().Unix()-unix) * time.Second
 		if age > w.max {
 			return fmt.Errorf("handshake %v ago", age)
 		}

@@ -2,11 +2,13 @@ package peer
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -88,7 +90,7 @@ func TestHTTPProbeConnectOverride(t *testing.T) {
 }
 
 func TestWGHandshakeProbe(t *testing.T) {
-	now := time.Now().Unix()
+	now := int64(1_800_000_000)
 	show := func(ctx context.Context, iface string) (string, error) {
 		if iface != "wg-test" {
 			return "", fmt.Errorf("bad iface %s", iface)
@@ -108,6 +110,7 @@ func TestWGHandshakeProbe(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		p.(*wgProbe).now = func() time.Time { return time.Unix(now, 0).Add(700 * time.Millisecond) }
 		err = p.Check(context.Background())
 		switch {
 		case c.wantErr == "" && err != nil:
@@ -150,5 +153,33 @@ func TestRunProbesConcurrent(t *testing.T) {
 func TestNewProbeUnknownType(t *testing.T) {
 	if _, err := NewProbe(config.PeerProbe{Type: "icmp"}, nil, nil); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+func TestHTTPSProbeConnectOverrideKeepsSNI(t *testing.T) {
+	var mu sync.Mutex
+	var sni string
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	srv.TLS = &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+		mu.Lock()
+		sni = h.ServerName
+		mu.Unlock()
+		return nil, nil
+	}}
+	srv.StartTLS()
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	p, err := NewProbe(config.PeerProbe{Type: "http", URL: "https://example.com:" + port + "/",
+		Connect: "127.0.0.1:" + port}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Check(context.Background()); err == nil {
+		t.Fatal("untrusted certificate: want verification error")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if sni != "example.com" {
+		t.Fatalf("SNI %q", sni)
 	}
 }
