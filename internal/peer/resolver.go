@@ -68,7 +68,13 @@ func NewResolver(servers []string) *net.Resolver {
 		if err != nil {
 			return nil, err
 		}
-		return &budgetConn{Conn: c, st: st, server: addr}, nil
+		bc := &budgetConn{Conn: c, st: st, server: addr}
+		// Go's resolver picks datagram or stream framing by asking whether the
+		// conn is a net.PacketConn, so a UDP conn must stay one.
+		if pc, ok := c.(net.PacketConn); ok {
+			return &budgetPacketConn{budgetConn: bc, pc: pc}, nil
+		}
+		return bc, nil
 	}
 	return &net.Resolver{
 		PreferGo: true,
@@ -79,7 +85,8 @@ func NewResolver(servers []string) *net.Resolver {
 }
 
 // budgetConn caps every deadline at attemptBudget from now and reports whether
-// the server answered.
+// the server answered. A read timeout moves the server to the back of the order
+// for failMemory, so an answer slower than the budget does the same.
 type budgetConn struct {
 	net.Conn
 	st     *dnsServers
@@ -87,7 +94,7 @@ type budgetConn struct {
 }
 
 func (b *budgetConn) capped(t time.Time) time.Time {
-	limit := time.Now().Add(attemptBudget)
+	limit := b.st.now().Add(attemptBudget)
 	if t.IsZero() || t.After(limit) {
 		return limit
 	}
@@ -102,15 +109,19 @@ func (b *budgetConn) SetWriteDeadline(t time.Time) error {
 
 func (b *budgetConn) Read(p []byte) (int, error) {
 	n, err := b.Conn.Read(p)
-	if err != nil {
-		var ne net.Error
-		if errors.As(err, &ne) && ne.Timeout() {
-			b.st.mark(b.server, true)
-		}
-	} else {
-		b.st.mark(b.server, false)
-	}
+	b.observe(err)
 	return n, err
+}
+
+func (b *budgetConn) observe(err error) {
+	if err == nil {
+		b.st.mark(b.server, false)
+		return
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		b.st.mark(b.server, true)
+	}
 }
 
 // dialFirst dials each server in order and returns the first connection made.
@@ -132,3 +143,18 @@ func dialFirst(ctx context.Context, network string, servers []string,
 	}
 	return nil, errors.Join(errs...)
 }
+
+// budgetPacketConn is budgetConn for a datagram conn: it also implements
+// net.PacketConn.
+type budgetPacketConn struct {
+	*budgetConn
+	pc net.PacketConn
+}
+
+func (b *budgetPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, a, err := b.pc.ReadFrom(p)
+	b.budgetConn.observe(err)
+	return n, a, err
+}
+
+func (b *budgetPacketConn) WriteTo(p []byte, a net.Addr) (int, error) { return b.pc.WriteTo(p, a) }

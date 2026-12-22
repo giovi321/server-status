@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -153,4 +154,67 @@ func TestResolverSkipsSilentFirstServer(t *testing.T) {
 	if d := time.Since(start); d >= ProbeTimeout {
 		t.Fatalf("took %v", d)
 	}
+}
+
+func TestResolverUDPConnIsPacketConn(t *testing.T) {
+	r := NewResolver([]string{fakeDNS(t, true)})
+	c, err := r.Dial(context.Background(), "udp", "ignored:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, ok := c.(net.PacketConn); !ok {
+		t.Fatalf("%T is not a net.PacketConn", c)
+	}
+	c2, err := r.Dial(context.Background(), "tcp", "ignored:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	if _, ok := c2.(net.PacketConn); ok {
+		t.Fatalf("tcp conn %T must not be a net.PacketConn", c2)
+	}
+}
+
+// dnsQuery builds an unframed (UDP) A query.
+func dnsQuery(name string) []byte {
+	q := []byte{0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0}
+	for _, l := range strings.Split(name, ".") {
+		q = append(q, byte(len(l)))
+		q = append(q, l...)
+	}
+	return append(q, 0, 0, 1, 0, 1)
+}
+
+func TestResolverUDPExchangeSkipsSilentServer(t *testing.T) {
+	dead, live := fakeDNS(t, false), fakeDNS(t, true)
+	r := NewResolver([]string{dead, live})
+	start := time.Now()
+	for attempt := 0; attempt < 2; attempt++ {
+		c, err := r.Dial(context.Background(), "udp", "ignored:53")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(ProbeTimeout))
+		if _, err := c.Write(dnsQuery("host1.example.org")); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 512)
+		n, err := c.Read(buf)
+		c.Close()
+		if err != nil {
+			if attempt == 0 {
+				continue // the silent server; the budget cut it short
+			}
+			t.Fatalf("second attempt: %v", err)
+		}
+		if n < 12 || buf[0] != 0 || buf[1] != 1 || buf[7] != 1 {
+			t.Fatalf("bad reply % x", buf[:n])
+		}
+		if d := time.Since(start); d >= ProbeTimeout {
+			t.Fatalf("took %v", d)
+		}
+		return
+	}
+	t.Fatal("no answer")
 }
