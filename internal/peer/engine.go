@@ -409,6 +409,9 @@ func (e *Engine) markSent(m Message, at time.Time) error {
 	return e.alerter.MarkSent(m, at)
 }
 
+// Name is this observer's name in the mesh.
+func (e *Engine) Name() string { return e.cfg.Name }
+
 // View returns a copy of the latest own view.
 func (e *Engine) View() View {
 	e.mu.Lock()

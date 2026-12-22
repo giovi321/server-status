@@ -39,16 +39,12 @@ func startPeers(ctx context.Context, cfg config.Config, node string) (*peer.Engi
 		if cfg.Peers.PreviousSecret != "" {
 			keys.Previous = []byte(cfg.Peers.PreviousSecret)
 		}
-		self := cfg.Peers.Name
-		if self == "" {
-			self = node
-		}
 		var allowed []string
 		for _, o := range cfg.Peers.Observers {
 			allowed = append(allowed, o.Name)
 		}
 		l := &peer.Listener{
-			Addr: cfg.Peers.Listen, Keys: keys, Self: self, Allowed: allowed,
+			Addr: cfg.Peers.Listen, Keys: keys, Self: eng.Name(), Allowed: allowed,
 			Accept: eng.Accept, Now: time.Now, Logf: peerLogf,
 		}
 		if err := l.Start(ctx); err != nil {
@@ -60,7 +56,7 @@ func startPeers(ctx context.Context, cfg config.Config, node string) (*peer.Engi
 }
 
 // runPeersCLI handles "peers status" (one Tick without sending, prints the
-// metrics as indented JSON) and "peers test-message" (sends a test message
+// own view as indented JSON; it never swaps with a peer) and "peers test-message" (sends a test message
 // through Telegram, ignoring dry_run).
 func runPeersCLI(cfg config.Config, node string, args []string) error {
 	if len(args) != 1 {
@@ -72,6 +68,9 @@ func runPeersCLI(cfg config.Config, node string, args []string) error {
 	}
 	switch args[0] {
 	case "status":
+		if !cfg.Peers.Enabled {
+			return errors.New("peers not enabled")
+		}
 		dir, err := os.MkdirTemp("", "server-status-peers-")
 		if err != nil {
 			return err
@@ -82,6 +81,9 @@ func runPeersCLI(cfg config.Config, node string, args []string) error {
 		eng, err := peer.New(pc, node, dir, peer.Deps{
 			Now:  time.Now,
 			Logf: func(string, ...any) {},
+			Swap: func(context.Context, string, peer.View) (peer.View, error) {
+				return peer.View{}, errors.New("not swapped by peers status")
+			},
 		})
 		if err != nil {
 			return err
@@ -89,10 +91,11 @@ func runPeersCLI(cfg config.Config, node string, args []string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		eng.Tick(ctx)
-		out, err := json.MarshalIndent(eng.Metrics(), "", "  ")
+		out, err := json.MarshalIndent(eng.View(), "", "  ")
 		if err != nil {
 			return err
 		}
+		fmt.Fprintln(os.Stderr, "peers: peer reachability is not checked by this command; nothing was sent to peers")
 		fmt.Println(string(out))
 		return nil
 	case "test-message":
@@ -107,4 +110,3 @@ func runPeersCLI(cfg config.Config, node string, args []string) error {
 	}
 	return errors.New(peersUsage)
 }
-
