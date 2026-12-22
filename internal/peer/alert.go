@@ -27,6 +27,10 @@ func DefaultTiming() Timing {
 // still counts for that episode.
 const recordSlack = 10 * time.Minute
 
+// recoverySlack is how far before this episode's first problem message a
+// recovery record from another observer still counts, to absorb clock skew.
+const recoverySlack = 2 * time.Minute
+
 // Message keys within an episode.
 const (
 	keyPage     = KindProblem + "/" + string(SeverityPage)
@@ -116,9 +120,14 @@ func (a *Alerter) stepTarget(now time.Time, v Verdict, views map[string]Received
 		}
 		ep.Recovering = true
 		// A recovery record matches on target and kind only, and only from
-		// the first problem message of this episode on: a recovery cannot
-		// precede the problem it closes.
-		if a.findRecord(views, v.Target, KindRecovery, "", ep.FirstSent) != nil {
+		// the first problem message of this episode on, less a slack for
+		// clock skew between observers, and never from before the target's
+		// previous close.
+		from := ep.FirstSent.Add(-recoverySlack)
+		if c := a.ledger.Closed[v.Target]; c.After(from) {
+			from = c
+		}
+		if a.findRecord(views, v.Target, KindRecovery, "", from) != nil {
 			a.close(v.Target, now)
 			return Message{}, false
 		}

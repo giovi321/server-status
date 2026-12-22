@@ -542,3 +542,27 @@ func TestFormatMinutes(t *testing.T) {
 		}
 	}
 }
+
+func TestAlerterRecoveryToleratesClockSkew(t *testing.T) {
+	h := newHarness(t, "observer-a")
+	down := verdict("home", VerdictDown, at(-3), both, nil, nil)
+	up := verdict("home", VerdictUp, time.Time{}, nil, both, nil)
+	page := h.step(at(0), []Verdict{down}, twoViews(at(0)), false)
+	if len(page) != 1 {
+		t.Fatalf("page: %+v", page)
+	}
+	// observer-b's clock runs behind: its recovery record is stamped 50s
+	// before this observer's page.
+	rec := SentRecord{Event: page[0].Event + "-r", Target: "home", Severity: SeverityPage, Kind: "recovery", At: at(0).Add(-50 * time.Second)}
+	var got []Message
+	for i := 1; i <= 10; i++ {
+		v := twoViews(at(i))
+		rb := v["observer-b"]
+		rb.View.Sent = []SentRecord{rec}
+		v["observer-b"] = rb
+		got = append(got, h.step(at(i), []Verdict{up}, v, false)...)
+	}
+	if len(got) != 0 {
+		t.Fatalf("observer-a sent a second recovery: %+v", got)
+	}
+}
