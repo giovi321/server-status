@@ -671,7 +671,7 @@ func (pr PeerProbe) validate(where string) error {
 		}
 	case "http":
 		if err := httpURL(pr.URL); err != nil {
-			return fmt.Errorf("%s.url %q: %v", where, pr.URL, err)
+			return fmt.Errorf("%s.url: %v", where, err)
 		}
 		if pr.Connect != "" {
 			if err := ipPort(pr.Connect, true); err != nil {
@@ -735,35 +735,50 @@ func (p PeersConfig) validate() error {
 		}
 	}
 	own := false
+	known := map[string]bool{strings.ToLower(p.Name): true}
+	for _, o := range p.Observers {
+		known[strings.ToLower(o.Name)] = true
+	}
+	seenRank := map[string]bool{}
 	for _, r := range p.Rank {
 		if err := peerHostName("peers.rank", r); err != nil {
 			return err
 		}
-		own = own || r == p.Name
+		lr := strings.ToLower(r)
+		if p.Observer {
+			if seenRank[lr] {
+				return fmt.Errorf("peers.rank %q: listed twice", r)
+			}
+			if !known[lr] {
+				return fmt.Errorf("peers.rank %q: neither this observer nor a configured observer", r)
+			}
+		}
+		seenRank[lr] = true
+		own = own || lr == strings.ToLower(p.Name)
 	}
 	if p.Observer && !own {
 		return fmt.Errorf("peers.rank: must list this observer's own name %q", p.Name)
 	}
-	if p.TelegramURLBad() {
-		return fmt.Errorf("peers.telegram.api_url %q: must be an http:// or https:// URL", p.Telegram.APIURL)
+	if p.telegramURLBad() {
+		return fmt.Errorf("peers.telegram.api_url: must be an http:// or https:// URL")
 	}
 	for i, c := range p.Controls {
 		if err := c.validate(fmt.Sprintf("peers.controls[%d]", i)); err != nil {
 			return err
 		}
 	}
-	names := map[string]bool{p.Name: true}
+	names := map[string]bool{strings.ToLower(p.Name): true}
 	for i, o := range p.Observers {
 		if err := peerHostName(fmt.Sprintf("peers.observers[%d].name", i), o.Name); err != nil {
 			return err
 		}
-		if names[o.Name] {
+		if names[strings.ToLower(o.Name)] {
 			return fmt.Errorf("peers.observers[%d].name %q: duplicate of this host or another observer", i, o.Name)
 		}
-		names[o.Name] = true
+		names[strings.ToLower(o.Name)] = true
 		if o.URL != "" {
 			if err := httpURL(o.URL); err != nil {
-				return fmt.Errorf("peers.observers[%d].url %q: %v", i, o.URL, err)
+				return fmt.Errorf("peers.observers[%d].url: %v", i, err)
 			}
 		}
 		if o.Probe != nil {
@@ -780,10 +795,10 @@ func (p PeersConfig) validate() error {
 		if !peerTargetName.MatchString(t.Name) {
 			return fmt.Errorf("peers.targets[%d].name %q: must match %s", i, t.Name, peerTargetName)
 		}
-		if names[t.Name] {
+		if names[strings.ToLower(t.Name)] {
 			return fmt.Errorf("peers.targets[%d].name %q: duplicate of another target or an observer", i, t.Name)
 		}
-		names[t.Name] = true
+		names[strings.ToLower(t.Name)] = true
 		switch t.Alert {
 		case "always", "fallback":
 		default:
@@ -810,7 +825,7 @@ func (p PeersConfig) validate() error {
 	return nil
 }
 
-// TelegramURLBad reports a set api_url that is not an http or https URL.
-func (p PeersConfig) TelegramURLBad() bool {
+// telegramURLBad reports a set api_url that is not an http or https URL.
+func (p PeersConfig) telegramURLBad() bool {
 	return p.Telegram.APIURL != "" && httpURL(p.Telegram.APIURL) != nil
 }

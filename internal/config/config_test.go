@@ -532,7 +532,7 @@ func TestPeersValidation(t *testing.T) {
 		{"no controls", [][2]string{{"  controls:\n    - name: control-1\n      type: tcp\n      address: 198.51.100.1:443\n", "  controls: []\n"}}, []string{"peers.controls"}},
 		{"no token", [][2]string{{"${TEST_PEER_TOKEN}", "\"\""}}, []string{"peers.telegram"}},
 		{"no chat id", [][2]string{{"chat_id: \"-100123\"", "chat_id: \"\""}}, []string{"peers.telegram"}},
-		{"observer clashes with target", [][2]string{{"- name: observer-b", "- name: home"}}, []string{"peers.targets"}},
+		{"observer clashes with target", [][2]string{{"- name: observer-b", "- name: home"}, {"rank: [observer-a, observer-b]", "rank: [observer-a, home]"}}, []string{"peers.targets"}},
 		{"target twice", [][2]string{{"- name: panopticon", "- name: home"}}, []string{"peers.targets"}},
 		{"bad target name", [][2]string{{"- name: home", "- name: Home!"}}, []string{"peers.targets"}},
 		{"after unknown", [][2]string{{"after: [home]", "after: [nope]"}}, []string{"peers.targets"}},
@@ -547,6 +547,11 @@ func TestPeersValidation(t *testing.T) {
 		{"interval low", [][2]string{{"observer: true\n", "observer: true\n  interval: 5s\n"}}, []string{"peers.interval"}},
 		{"interval high", [][2]string{{"observer: true\n", "observer: true\n  interval: 10m\n"}}, []string{"peers.interval"}},
 		{"panopticon target", [][2]string{{"panopticon_target: panopticon", "panopticon_target: nope"}}, []string{"peers.panopticon_target"}},
+		{"api url hides value", [][2]string{{"  telegram:\n", "  telegram:\n    api_url: api.example.org/bot123:secret\n"}}, []string{"peers.telegram.api_url"}},
+		{"observer clashes by case", [][2]string{{"- name: observer-b", "- name: Observer-A"}, {"rank: [observer-a, observer-b]", "rank: [observer-a]"}}, []string{"peers.observers"}},
+		{"target clashes with observer by case", [][2]string{{"- name: home", "- name: observer-b"}}, []string{"peers.targets"}},
+		{"rank twice", [][2]string{{"rank: [observer-a, observer-b]", "rank: [observer-a, observer-b, observer-b]"}}, []string{"peers.rank"}},
+		{"rank unknown", [][2]string{{"rank: [observer-a, observer-b]", "rank: [observer-a, observer-b, observer-c]"}}, []string{"peers.rank"}},
 		{"alert", [][2]string{{"alert: always", "alert: sometimes"}}, []string{"alert"}},
 	}
 	for _, c := range cases {
@@ -554,6 +559,9 @@ func TestPeersValidation(t *testing.T) {
 			err := loadPeersEdited(t, c.edits...)
 			if err == nil {
 				t.Fatal("expected an error")
+			}
+			if c.name == "api url hides value" && strings.Contains(err.Error(), "123:secret") {
+				t.Errorf("error leaks the URL value: %v", err)
 			}
 			for _, w := range c.want {
 				if !strings.Contains(err.Error(), w) {
