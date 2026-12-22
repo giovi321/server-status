@@ -26,9 +26,10 @@ type scScript struct {
 	probeFails func(observer string, min int, probe string) bool
 	swapFails  func(min int) bool
 	sendFails  func(observer string, min int) bool
-	noPanTgt   bool // no panopticon_target: panopticon never counts as up
-	restartAt  int  // rebuild observer-a from its ledger before this step (0: never)
-	dryRunA    bool // observer-a runs in dry run
+	noPanTgt   bool          // no panopticon_target: panopticon never counts as up
+	restartAt  int           // rebuild observer-a from its ledger before this step (0: never)
+	dryRunA    bool          // observer-a runs in dry run
+	intervalB  time.Duration // observer-b's peers.interval (0: a minute)
 }
 
 type scSent struct {
@@ -47,6 +48,7 @@ type scenario struct {
 	mu   sync.Mutex
 	a, b *Engine
 	sent []scSent
+	dryA []scSent // observer-a's "dry run:" log lines
 }
 
 func (s *scenario) minute() int { return int(s.clock.now().Sub(engT0) / time.Minute) }
@@ -89,6 +91,9 @@ func (s *scenario) cfg(name string, obs config.PeerObserver) config.PeersConfig 
 	if name == "observer-a" && s.script.dryRunA {
 		c.DryRun = true
 	}
+	if name == "observer-b" && s.script.intervalB > 0 {
+		c.Interval = s.script.intervalB
+	}
 	return c
 }
 
@@ -98,7 +103,13 @@ func (s *scenario) newA() *Engine {
 		Now:   s.clock.now,
 		Probe: s.probeFactory("observer-a"),
 		Send:  s.send("observer-a"),
-		Logf:  func(string, ...any) {},
+		Logf: func(f string, a ...any) {
+			if line := fmt.Sprintf(f, a...); strings.HasPrefix(line, "dry run: ") {
+				s.mu.Lock()
+				s.dryA = append(s.dryA, scSent{min: s.minute(), from: "observer-a", text: line})
+				s.mu.Unlock()
+			}
+		},
 	})
 	if err != nil {
 		s.t.Fatalf("New observer-a: %v", err)
@@ -367,6 +378,12 @@ func TestScenarioDryRunFirstSenderDoesNotSuppress(t *testing.T) {
 			"observer-b still reaches: home, observer-a, panopticon, tunnel, controls",
 			"Event home-20260110T1201Z-r")},
 	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.dryA) != 2 || s.dryA[0].min != 3 || !strings.HasPrefix(s.dryA[0].text, "dry run: Off-site watch: home down\n") ||
+		s.dryA[1].min != 20 || !strings.HasPrefix(s.dryA[1].text, "dry run: Off-site watch: home back up after 19 min\n") {
+		t.Fatalf("observer-a dry-run lines: %+v", s.dryA)
+	}
 }
 
 func TestScenarioPathNoticeRecovery(t *testing.T) {
@@ -422,4 +439,29 @@ func TestScenarioLoneObserverRecovery(t *testing.T) {
 			"observer-b still reaches: home, observer-a, panopticon, tunnel",
 			"Event home-20260110T1201Z-r")},
 	})
+}
+
+func TestScenarioDifferentIntervalsNeverReadDown(t *testing.T) {
+	// observer-b dials every 15s, observer-a ticks every 60s, so three of four
+	// replies carry a view observer-b already holds. Neither side may read the
+	// other down over ten minutes.
+	s := newScenario(t, scScript{intervalB: 15 * time.Second})
+	for sec := 0; sec <= 600; sec += 15 {
+		s.clock.set(engT0.Add(time.Duration(sec) * time.Second))
+		s.b.Tick(context.Background())
+		if m, ok := findMetric(s.b.Metrics(), "observer-a", "reachable"); !ok || m.Value != true {
+			t.Fatalf("observer-b reads observer-a %+v at %ds", m, sec)
+		}
+		if sec%60 == 0 {
+			s.engineA().Tick(context.Background())
+			if m, ok := findMetric(s.engineA().Metrics(), "observer-b", "reachable"); !ok || m.Value != true {
+				t.Fatalf("observer-a reads observer-b %+v at %ds", m, sec)
+			}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.sent) != 0 {
+		t.Fatalf("messages: %+v", s.sent)
+	}
 }

@@ -336,22 +336,47 @@ func TestEngineRecoversProbeAndSwapPanics(t *testing.T) {
 	}
 }
 
-func TestReplayedSwapReplyDoesNotKeepPeerUp(t *testing.T) {
-	clock := &fakeClock{t: engT0}
-	ps := newProbeSet()
-	same := View{V: 1, Observer: "observer-a", At: engT0, Controls: true, Targets: map[string]TargetStatus{}}
-	e, err := New(engCfg("observer-b", config.PeerObserver{Name: "observer-a", URL: "http://192.0.2.10:7700"}), "node1", t.TempDir(),
-		Deps{Now: clock.now, Probe: ps.factory, Send: func(context.Context, string) error { return nil }, Logf: t.Logf,
-			Swap: func(context.Context, string, View) (View, error) { return same, nil }})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	for m := 0; m <= 3; m++ {
-		clock.set(engT0.Add(time.Duration(m) * time.Minute))
-		e.Tick(context.Background())
-	}
-	if m, ok := findMetric(e.Metrics(), "observer-a", "reachable"); !ok || m.Value != false {
-		t.Fatalf("observer-a after three replayed replies: %+v (found %v)", m, ok)
+// A valid reply counts as reached even when its view is not newer than the one
+// held (peers on different intervals, a clock stepped back); only a newer view
+// replaces the held one.
+func TestSwapReplyNotNewerStillReached(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		at   time.Time
+	}{{"unchanged", engT0}, {"older", engT0.Add(-time.Minute)}} {
+		t.Run(c.name, func(t *testing.T) {
+			clock := &fakeClock{t: engT0}
+			ps := newProbeSet()
+			first := View{V: 1, Observer: "observer-a", At: engT0, Controls: true,
+				Targets: map[string]TargetStatus{"home": {State: StateDown, Since: engT0}}}
+			later := View{V: 1, Observer: "observer-a", At: c.at, Controls: true,
+				Targets: map[string]TargetStatus{"home": {State: StateUp, Since: engT0}}}
+			calls := 0
+			e, err := New(engCfg("observer-b", config.PeerObserver{Name: "observer-a", URL: "http://192.0.2.10:7700"}), "node1", t.TempDir(),
+				Deps{Now: clock.now, Probe: ps.factory, Send: func(context.Context, string) error { return nil }, Logf: t.Logf,
+					Swap: func(context.Context, string, View) (View, error) {
+						calls++
+						if calls == 1 {
+							return first, nil
+						}
+						return later, nil
+					}})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			for m := 0; m <= 3; m++ {
+				clock.set(engT0.Add(time.Duration(m) * time.Minute))
+				e.Tick(context.Background())
+				if m == 1 {
+					if v, _ := findMetric(e.Metrics(), "home", "verdict"); v.Value != string(VerdictPath) {
+						t.Fatalf("held view replaced by a reply that is not newer: verdict %+v", v)
+					}
+				}
+			}
+			if m, ok := findMetric(e.Metrics(), "observer-a", "reachable"); !ok || m.Value != true {
+				t.Fatalf("observer-a after valid replies: %+v (found %v)", m, ok)
+			}
+		})
 	}
 }
 
@@ -494,26 +519,42 @@ func TestSkewedViewStillFresh(t *testing.T) {
 	}
 }
 
-func TestAcceptIgnoresReplayedView(t *testing.T) {
-	clock := &fakeClock{t: engT0}
-	ps := newProbeSet()
-	e, err := New(engCfg("observer-a", config.PeerObserver{Name: "observer-b"}), "node1", t.TempDir(),
-		Deps{Now: clock.now, Probe: ps.factory, Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	newer := remoteDown(engT0)
-	older := newer
-	older.Targets = map[string]TargetStatus{"home": {State: StateUp, Since: engT0}}
-	older.At = engT0.Add(-time.Minute)
-	e.Accept(newer, engT0)
-	reply := e.Accept(older, engT0)
-	if reply.Observer != "observer-a" {
-		t.Fatalf("reply to a replayed view: %+v", reply)
-	}
-	e.Tick(context.Background())
-	if m, _ := findMetric(e.Metrics(), "home", "verdict"); m.Value != string(VerdictPath) {
-		t.Fatalf("replayed older view replaced the newer one: verdict %+v", m)
+func TestAcceptNotNewerStillReached(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		back time.Duration
+	}{{"unchanged", 0}, {"older", time.Minute}} {
+		t.Run(c.name, func(t *testing.T) {
+			clock := &fakeClock{t: engT0}
+			ps := newProbeSet()
+			e, err := New(engCfg("observer-a", config.PeerObserver{Name: "observer-b"}), "node1", t.TempDir(),
+				Deps{Now: clock.now, Probe: ps.factory, Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			held := remoteDown(engT0)
+			e.Accept(held, engT0)
+			e.Tick(context.Background())
+			for m := 1; m <= 3; m++ {
+				now := engT0.Add(time.Duration(m) * time.Minute)
+				clock.set(now)
+				stale := held
+				stale.At = engT0.Add(-c.back)
+				stale.Targets = map[string]TargetStatus{"home": {State: StateUp, Since: engT0}}
+				if reply := e.Accept(stale, now); reply.Observer != "observer-a" {
+					t.Fatalf("reply: %+v", reply)
+				}
+				e.Tick(context.Background())
+				if m == 1 {
+					if v, _ := findMetric(e.Metrics(), "home", "verdict"); v.Value != string(VerdictPath) {
+						t.Fatalf("held view replaced by a view that is not newer: verdict %+v", v)
+					}
+				}
+			}
+			if m, ok := findMetric(e.Metrics(), "observer-b", "reachable"); !ok || m.Value != true {
+				t.Fatalf("observer-b after valid requests: %+v (found %v)", m, ok)
+			}
+		})
 	}
 }
 

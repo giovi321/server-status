@@ -202,16 +202,18 @@ func (e *Engine) isObserver(name string) bool {
 	return false
 }
 
-// Accept stores a view another observer pushed (received at at) and returns
-// this observer's current view. A view that is not newer than the one already
-// held from the same observer is ignored (a replay), but still answered.
+// Accept takes a view another observer pushed (received at at) and returns
+// this observer's current view. Any valid request from a configured observer
+// counts as reaching it; the view is stored only when it is newer than the one
+// held, so a view that is not newer never replaces it. Replay protection is the
+// signature window.
 func (e *Engine) Accept(remote View, at time.Time) View {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if remote.Observer != e.cfg.Name && e.isObserver(remote.Observer) {
+		e.reached[remote.Observer] = true
 		if prev, ok := e.received[remote.Observer]; !ok || remote.At.After(prev.View.At) {
 			e.received[remote.Observer] = Received{View: remote, At: at}
-			e.reached[remote.Observer] = true
 		}
 	}
 	return e.own
@@ -289,22 +291,22 @@ func (e *Engine) applyProbes(now time.Time, results map[string][]ProbeResult, co
 	return e.own
 }
 
-// applySwaps stores the swap replies and counts a dialled observer as reached
-// only when its reply is newer than the view already held, so a replayed reply
-// cannot keep a dead peer up.
+// applySwaps counts a dialled observer as reached on any valid, signed and
+// correctly named reply, and stores the reply's view only when it is newer
+// than the one held. Peers on different intervals, or a clock stepped back,
+// send views that are not newer; they still prove the peer answers. Replay
+// protection is the signature window.
 func (e *Engine) applySwaps(now time.Time, swaps []swapResult, controls bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	dialled := make(map[string][]ProbeResult, len(swaps))
 	for _, s := range swaps {
-		ok := false
+		dialled[s.name] = []ProbeResult{{Name: "swap", OK: s.err == nil}}
 		if s.err != nil {
 			e.d.Logf("peer: swap with %s: %v", s.name, s.err)
 		} else if prev, held := e.received[s.name]; !held || s.view.At.After(prev.View.At) {
 			e.received[s.name] = Received{View: s.view, At: s.at}
-			ok = true
 		}
-		dialled[s.name] = []ProbeResult{{Name: "swap", OK: ok}}
 	}
 	e.statuses = e.tracker.Update(now, dialled)
 	e.own = e.buildView(now, controls)
