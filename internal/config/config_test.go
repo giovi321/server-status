@@ -435,3 +435,151 @@ func TestSystemdExcludeInvalidPattern(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func peersEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("TEST_PEER_SECRET", strings.Repeat("k", 32))
+	t.Setenv("TEST_PEER_TOKEN", "123456:tg_token_value")
+}
+
+func TestPeersDefaults(t *testing.T) {
+	peersEnv(t)
+	cfg, err := Load("testdata/peers.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg.Peers
+	if p.Name != "observer-a" {
+		t.Errorf("name: %q", p.Name)
+	}
+	if p.Interval != 60*time.Second {
+		t.Errorf("interval: %v", p.Interval)
+	}
+	if p.Telegram.APIURL != "https://api.telegram.org" {
+		t.Errorf("api_url: %q", p.Telegram.APIURL)
+	}
+	if len(p.Targets) != 2 {
+		t.Fatalf("targets: %d", len(p.Targets))
+	}
+	if p.Targets[0].Alert != "fallback" || p.Targets[1].Alert != "always" {
+		t.Errorf("alerts: %q %q", p.Targets[0].Alert, p.Targets[1].Alert)
+	}
+	if got := p.Targets[0].Probes[0].MaxAge; got != 4*time.Minute {
+		t.Errorf("wg max_age: %v", got)
+	}
+	if got := p.Targets[0].Probes[1].Expect; got != "any" {
+		t.Errorf("http expect: %q", got)
+	}
+	if p.Targets[1].After[0] != "home" || p.Observers[0].URL == "" {
+		t.Errorf("after/observers not read: %+v %+v", p.Targets[1], p.Observers)
+	}
+}
+
+func TestPeersSecretFromEnv(t *testing.T) {
+	peersEnv(t)
+	cfg, err := Load("testdata/peers.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Peers.Secret != strings.Repeat("k", 32) {
+		t.Fatalf("secret: %q", cfg.Peers.Secret)
+	}
+	if cfg.Peers.Telegram.Token != "123456:tg_token_value" {
+		t.Fatalf("token: %q", cfg.Peers.Telegram.Token)
+	}
+}
+
+// peersCase loads testdata/peers.yaml with one edit applied.
+func loadPeersEdited(t *testing.T, edits ...[2]string) error {
+	t.Helper()
+	peersEnv(t)
+	raw, err := os.ReadFile("testdata/peers.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	for _, e := range edits {
+		if !strings.Contains(s, e[0]) {
+			t.Fatalf("fixture lacks %q", e[0])
+		}
+		s = strings.Replace(s, e[0], e[1], 1)
+	}
+	path := filepath.Join(t.TempDir(), "peers.yaml")
+	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Load(path)
+	return err
+}
+
+func TestPeersValidation(t *testing.T) {
+	peersEnv(t)
+	if _, err := Load("testdata/peers-wildcard.yaml"); err == nil || !strings.Contains(err.Error(), "peers.listen") {
+		t.Errorf("wildcard fixture: %v", err)
+	}
+	listen := "listen: 192.0.2.10:9465"
+	cases := []struct {
+		name  string
+		edits [][2]string
+		want  []string
+	}{
+		{"v6 wildcard", [][2]string{{listen, "listen: \"[::]:9465\""}}, []string{"peers.listen"}},
+		{"name not ip", [][2]string{{listen, "listen: observer-a:9465"}}, []string{"peers.listen"}},
+		{"port zero", [][2]string{{listen, "listen: 192.0.2.10:0"}}, []string{"peers.listen"}},
+		{"short secret", [][2]string{{"${TEST_PEER_SECRET}", "short"}}, []string{"peers.secret"}},
+		{"rank lacks self", [][2]string{{"rank: [observer-a, observer-b]", "rank: [observer-b]"}}, []string{"peers.rank"}},
+		{"rank slash", [][2]string{{"rank: [observer-a, observer-b]", "rank: [observer-a, \"observer/b\"]"}}, []string{"peers.rank"}},
+		{"no controls", [][2]string{{"  controls:\n    - name: control-1\n      type: tcp\n      address: 198.51.100.1:443\n", "  controls: []\n"}}, []string{"peers.controls"}},
+		{"no token", [][2]string{{"${TEST_PEER_TOKEN}", "\"\""}}, []string{"peers.telegram"}},
+		{"no chat id", [][2]string{{"chat_id: \"-100123\"", "chat_id: \"\""}}, []string{"peers.telegram"}},
+		{"observer clashes with target", [][2]string{{"- name: observer-b", "- name: home"}}, []string{"peers.targets"}},
+		{"target twice", [][2]string{{"- name: panopticon", "- name: home"}}, []string{"peers.targets"}},
+		{"bad target name", [][2]string{{"- name: home", "- name: Home!"}}, []string{"peers.targets"}},
+		{"after unknown", [][2]string{{"after: [home]", "after: [nope]"}}, []string{"peers.targets"}},
+		{"after itself", [][2]string{{"after: [home]", "after: [panopticon]"}}, []string{"peers.targets"}},
+		{"after later", [][2]string{{"- name: home\n", "- name: home\n      after: [panopticon]\n"}}, []string{"peers.targets"}},
+		{"probe type", [][2]string{{"type: tcp", "type: icmp"}}, []string{"peers", "type"}},
+		{"tcp address", [][2]string{{"address: 198.51.100.1:443", "address: 198.51.100.1"}}, []string{"address"}},
+		{"http scheme", [][2]string{{"url: https://home.example.org/", "url: ftp://home.example.org/"}}, []string{"url"}},
+		{"http expect", [][2]string{{"url: https://home.example.org/\n", "url: https://home.example.org/\n          expect: 3xx\n"}}, []string{"expect"}},
+		{"wg interface", [][2]string{{"          interface: wg0\n", ""}}, []string{"wg_handshake"}},
+		{"wg key", [][2]string{{"peer_key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "peer_key: \"\""}}, []string{"wg_handshake"}},
+		{"interval low", [][2]string{{"observer: true\n", "observer: true\n  interval: 5s\n"}}, []string{"peers.interval"}},
+		{"interval high", [][2]string{{"observer: true\n", "observer: true\n  interval: 10m\n"}}, []string{"peers.interval"}},
+		{"panopticon target", [][2]string{{"panopticon_target: panopticon", "panopticon_target: nope"}}, []string{"peers.panopticon_target"}},
+		{"alert", [][2]string{{"alert: always", "alert: sometimes"}}, []string{"alert"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := loadPeersEdited(t, c.edits...)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, w := range c.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q lacks %q", err, w)
+				}
+			}
+		})
+	}
+}
+
+func TestPeersObserverNames(t *testing.T) {
+	// Host names keep their case: observer and rank entries are not target names.
+	err := loadPeersEdited(t,
+		[2]string{"node: observer-a", "node: Observer-A"},
+		[2]string{"rank: [observer-a, observer-b]", "rank: [Observer-A, Observer-B]"},
+		[2]string{"- name: observer-b", "- name: Observer-B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPeersDisabledSkipsValidation(t *testing.T) {
+	err := loadPeersEdited(t,
+		[2]string{"enabled: true", "enabled: false"},
+		[2]string{"listen: 192.0.2.10:9465", "listen: 0.0.0.0:9465"})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

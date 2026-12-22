@@ -3,12 +3,15 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -45,6 +48,7 @@ type Config struct {
 	SmartTests      SmartTestsConfig  `yaml:"smart_tests"`
 	KernelLog       KernelLogConfig   `yaml:"kernel_log"`
 	Systemd         SystemdConfig     `yaml:"systemd"`
+	Peers           PeersConfig       `yaml:"peers"`
 	// StateDir holds the agent's own state files. Default /var/lib/server-status.
 	StateDir string `yaml:"state_dir"`
 }
@@ -351,6 +355,9 @@ func (c Config) validate() error {
 	if err := c.SmartTests.validate(); err != nil {
 		return err
 	}
+	if err := c.Peers.validate(); err != nil {
+		return err
+	}
 	if !c.Panopticon.Enabled {
 		return nil
 	}
@@ -441,4 +448,369 @@ func (c *Config) applyDefaults() {
 	if c.Rsnapshot.Margin == "" {
 		c.Rsnapshot.Margin = "8h"
 	}
+	c.Peers.applyDefaults(c.Node)
+}
+
+// Peer mesh bounds and defaults.
+const (
+	minPeersInterval = 15 * time.Second
+	maxPeersInterval = 5 * time.Minute
+	minPeersSecret   = 32
+)
+
+// PeersConfig configures the peer mesh: hosts that watch each other and a set
+// of targets from outside, and tell a person when a target is down. Off unless
+// Enabled is true; the other keys are validated only when it is.
+type PeersConfig struct {
+	Enabled          bool           `yaml:"enabled"`
+	Observer         bool           `yaml:"observer"`
+	Name             string         `yaml:"name"`              // default: Config.Node
+	Interval         time.Duration  `yaml:"interval"`          // default 60s, allowed 15s..5m
+	DryRun           bool           `yaml:"dry_run"`           // log messages instead of sending
+	Rank             []string       `yaml:"rank"`              // observer names in sending order
+	Listen           string         `yaml:"listen"`            // ip:port of the view listener; empty = this host dials
+	Secret           string         `yaml:"secret"`            // mesh HMAC key, from ${VAR}
+	PreviousSecret   string         `yaml:"previous_secret"`   // accepted, never used to sign (rotation)
+	Resolvers        []string       `yaml:"resolvers"`         // ip:port DNS servers for probes and Telegram; empty = system
+	PanopticonTarget string         `yaml:"panopticon_target"` // target whose "up" verdict suppresses fallback messages
+	Controls         []PeerProbe    `yaml:"controls"`
+	Observers        []PeerObserver `yaml:"observers"` // the other observers
+	Targets          []PeerTarget   `yaml:"targets"`
+	Telegram         TelegramConfig `yaml:"telegram"`
+}
+
+// PeerObserver is another observer in the mesh. URL set: this host dials it
+// once per cycle; empty: it dials us. Probe is for non-observer hosts only.
+type PeerObserver struct {
+	Name  string     `yaml:"name"`
+	URL   string     `yaml:"url"`
+	Probe *PeerProbe `yaml:"probe"`
+}
+
+// PeerTarget is a thing the mesh judges up or down from its probes.
+type PeerTarget struct {
+	Name   string      `yaml:"name"`
+	After  []string    `yaml:"after"` // targets that must be up for this one to be judged
+	Alert  string      `yaml:"alert"` // "always" or "fallback" (default)
+	Probes []PeerProbe `yaml:"probes"`
+}
+
+// PeerProbe is one check: tcp, http or wg_handshake.
+type PeerProbe struct {
+	Name      string        `yaml:"name"`
+	Type      string        `yaml:"type"`      // tcp, http, wg_handshake
+	Address   string        `yaml:"address"`   // tcp: host:port
+	URL       string        `yaml:"url"`       // http: http:// or https:// URL
+	Connect   string        `yaml:"connect"`   // http: optional ip:port dialled instead of the URL host
+	Expect    string        `yaml:"expect"`    // http: "any" (default: any response below 500) or "2xx"
+	Interface string        `yaml:"interface"` // wg_handshake
+	PeerKey   string        `yaml:"peer_key"`  // wg_handshake: the peer's public key
+	MaxAge    time.Duration `yaml:"max_age"`   // wg_handshake: default 4m
+}
+
+// TelegramConfig is the bot that sends the messages.
+type TelegramConfig struct {
+	Token  string `yaml:"token"`
+	ChatID string `yaml:"chat_id"`
+	APIURL string `yaml:"api_url"` // default https://api.telegram.org
+}
+
+// UnmarshalYAML reads interval as text so that a day suffix works. The range
+// is checked in validate, and only when the mesh is enabled.
+func (p *PeersConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var raw struct {
+		Enabled          bool           `yaml:"enabled"`
+		Observer         bool           `yaml:"observer"`
+		Name             string         `yaml:"name"`
+		Interval         string         `yaml:"interval"`
+		DryRun           bool           `yaml:"dry_run"`
+		Rank             []string       `yaml:"rank"`
+		Listen           string         `yaml:"listen"`
+		Secret           string         `yaml:"secret"`
+		PreviousSecret   string         `yaml:"previous_secret"`
+		Resolvers        []string       `yaml:"resolvers"`
+		PanopticonTarget string         `yaml:"panopticon_target"`
+		Controls         []PeerProbe    `yaml:"controls"`
+		Observers        []PeerObserver `yaml:"observers"`
+		Targets          []PeerTarget   `yaml:"targets"`
+		Telegram         TelegramConfig `yaml:"telegram"`
+	}
+	if err := unmarshal(&raw); err != nil {
+		return err
+	}
+	*p = PeersConfig{Enabled: raw.Enabled, Observer: raw.Observer, Name: raw.Name, DryRun: raw.DryRun,
+		Rank: raw.Rank, Listen: raw.Listen, Secret: raw.Secret, PreviousSecret: raw.PreviousSecret,
+		Resolvers: raw.Resolvers, PanopticonTarget: raw.PanopticonTarget, Controls: raw.Controls,
+		Observers: raw.Observers, Targets: raw.Targets, Telegram: raw.Telegram}
+	if raw.Interval != "" {
+		v, err := parseDuration(raw.Interval)
+		if err != nil {
+			return fmt.Errorf("peers.interval %q: must be a duration such as 60s or 2m", raw.Interval)
+		}
+		p.Interval = v
+	}
+	return nil
+}
+
+// UnmarshalYAML reads max_age as text so that a day suffix works.
+func (p *PeerProbe) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var raw struct {
+		Name      string `yaml:"name"`
+		Type      string `yaml:"type"`
+		Address   string `yaml:"address"`
+		URL       string `yaml:"url"`
+		Connect   string `yaml:"connect"`
+		Expect    string `yaml:"expect"`
+		Interface string `yaml:"interface"`
+		PeerKey   string `yaml:"peer_key"`
+		MaxAge    string `yaml:"max_age"`
+	}
+	if err := unmarshal(&raw); err != nil {
+		return err
+	}
+	*p = PeerProbe{Name: raw.Name, Type: raw.Type, Address: raw.Address, URL: raw.URL,
+		Connect: raw.Connect, Expect: raw.Expect, Interface: raw.Interface, PeerKey: raw.PeerKey}
+	if raw.MaxAge != "" {
+		v, err := parseDuration(raw.MaxAge)
+		if err != nil || v <= 0 {
+			return fmt.Errorf("peers probe max_age %q: must be a positive duration such as 4m", raw.MaxAge)
+		}
+		p.MaxAge = v
+	}
+	return nil
+}
+
+func (p *PeerProbe) applyDefaults() {
+	switch p.Type {
+	case "http":
+		if p.Expect == "" {
+			p.Expect = "any"
+		}
+	case "wg_handshake":
+		if p.MaxAge == 0 {
+			p.MaxAge = 4 * time.Minute
+		}
+	}
+}
+
+func (p *PeersConfig) applyDefaults(node string) {
+	if p.Name == "" {
+		p.Name = node
+	}
+	if p.Interval == 0 {
+		p.Interval = 60 * time.Second
+	}
+	if p.Telegram.APIURL == "" {
+		p.Telegram.APIURL = "https://api.telegram.org"
+	}
+	for i := range p.Controls {
+		p.Controls[i].applyDefaults()
+	}
+	for i := range p.Observers {
+		if p.Observers[i].Probe != nil {
+			p.Observers[i].Probe.applyDefaults()
+		}
+	}
+	for i := range p.Targets {
+		t := &p.Targets[i]
+		if t.Alert == "" {
+			t.Alert = "fallback"
+		}
+		for j := range t.Probes {
+			t.Probes[j].applyDefaults()
+		}
+	}
+}
+
+var peerTargetName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// peerHostName checks a name that becomes an MQTT topic segment. Upper case is
+// allowed, since host names are.
+func peerHostName(key, v string) error {
+	if v == "" || strings.ContainsAny(v, "/+#") || strings.IndexFunc(v, unicode.IsSpace) >= 0 {
+		return fmt.Errorf("%s %q: must be non-empty with no '/', '+', '#' or whitespace", key, v)
+	}
+	return nil
+}
+
+// ipPort checks a literal ip:port. Wildcard hosts are refused when
+// allowWildcard is false.
+func ipPort(s string, allowWildcard bool) error {
+	host, port, err := net.SplitHostPort(s)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return fmt.Errorf("host %q is not a literal IP address", host)
+	}
+	if !allowWildcard && ip.IsUnspecified() {
+		return fmt.Errorf("host %q is a wildcard address", host)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("port %q must be from 1 to 65535", port)
+	}
+	return nil
+}
+
+func httpURL(s string) error {
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("must be an http:// or https:// URL")
+	}
+	return nil
+}
+
+func (pr PeerProbe) validate(where string) error {
+	switch pr.Type {
+	case "tcp":
+		host, port, err := net.SplitHostPort(pr.Address)
+		n, perr := strconv.Atoi(port)
+		if err != nil || host == "" || perr != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("%s.address %q: tcp probe needs host:port", where, pr.Address)
+		}
+	case "http":
+		if err := httpURL(pr.URL); err != nil {
+			return fmt.Errorf("%s.url %q: %v", where, pr.URL, err)
+		}
+		if pr.Connect != "" {
+			if err := ipPort(pr.Connect, true); err != nil {
+				return fmt.Errorf("%s.connect %q: %v", where, pr.Connect, err)
+			}
+		}
+		if pr.Expect != "any" && pr.Expect != "2xx" {
+			return fmt.Errorf("%s.expect %q: must be any or 2xx", where, pr.Expect)
+		}
+	case "wg_handshake":
+		if pr.Interface == "" || pr.PeerKey == "" {
+			return fmt.Errorf("%s: wg_handshake probe needs interface and peer_key", where)
+		}
+		if pr.MaxAge <= 0 {
+			return fmt.Errorf("%s.max_age: wg_handshake probe needs a positive max_age", where)
+		}
+	default:
+		return fmt.Errorf("%s.type %q: must be tcp, http or wg_handshake", where, pr.Type)
+	}
+	return nil
+}
+
+func (p PeersConfig) validate() error {
+	if !p.Enabled {
+		return nil
+	}
+	if p.Name == "" {
+		return fmt.Errorf("peers.name: empty, and the config has no node name to default to")
+	}
+	if err := peerHostName("peers.name", p.Name); err != nil {
+		return err
+	}
+	if p.Interval < minPeersInterval || p.Interval > maxPeersInterval {
+		return fmt.Errorf("peers.interval %v: must be between 15s and 5m", p.Interval)
+	}
+	if p.Listen != "" {
+		if err := ipPort(p.Listen, false); err != nil {
+			return fmt.Errorf("peers.listen %q: must be a specific ip:port, not a wildcard or name: %v", p.Listen, err)
+		}
+	}
+	if p.Secret != "" && len(p.Secret) < minPeersSecret {
+		return fmt.Errorf("peers.secret: must be at least %d bytes", minPeersSecret)
+	}
+	if p.PreviousSecret != "" && len(p.PreviousSecret) < minPeersSecret {
+		return fmt.Errorf("peers.previous_secret: must be at least %d bytes", minPeersSecret)
+	}
+	for _, r := range p.Resolvers {
+		if err := ipPort(r, false); err != nil {
+			return fmt.Errorf("peers.resolvers %q: must be a specific ip:port: %v", r, err)
+		}
+	}
+	if p.Observer {
+		if len(p.Secret) < minPeersSecret {
+			return fmt.Errorf("peers.secret: an observer needs a secret of at least %d bytes", minPeersSecret)
+		}
+		if len(p.Controls) == 0 {
+			return fmt.Errorf("peers.controls: an observer needs at least one control probe")
+		}
+		if !p.DryRun && (p.Telegram.Token == "" || p.Telegram.ChatID == "") {
+			return fmt.Errorf("peers.telegram: an observer that is not in dry_run needs token and chat_id")
+		}
+	}
+	own := false
+	for _, r := range p.Rank {
+		if err := peerHostName("peers.rank", r); err != nil {
+			return err
+		}
+		own = own || r == p.Name
+	}
+	if p.Observer && !own {
+		return fmt.Errorf("peers.rank: must list this observer's own name %q", p.Name)
+	}
+	if p.TelegramURLBad() {
+		return fmt.Errorf("peers.telegram.api_url %q: must be an http:// or https:// URL", p.Telegram.APIURL)
+	}
+	for i, c := range p.Controls {
+		if err := c.validate(fmt.Sprintf("peers.controls[%d]", i)); err != nil {
+			return err
+		}
+	}
+	names := map[string]bool{p.Name: true}
+	for i, o := range p.Observers {
+		if err := peerHostName(fmt.Sprintf("peers.observers[%d].name", i), o.Name); err != nil {
+			return err
+		}
+		if names[o.Name] {
+			return fmt.Errorf("peers.observers[%d].name %q: duplicate of this host or another observer", i, o.Name)
+		}
+		names[o.Name] = true
+		if o.URL != "" {
+			if err := httpURL(o.URL); err != nil {
+				return fmt.Errorf("peers.observers[%d].url %q: %v", i, o.URL, err)
+			}
+		}
+		if o.Probe != nil {
+			if p.Observer {
+				return fmt.Errorf("peers.observers[%d].probe: only non-observer hosts probe an observer", i)
+			}
+			if err := o.Probe.validate(fmt.Sprintf("peers.observers[%d].probe", i)); err != nil {
+				return err
+			}
+		}
+	}
+	earlier := map[string]bool{}
+	for i, t := range p.Targets {
+		if !peerTargetName.MatchString(t.Name) {
+			return fmt.Errorf("peers.targets[%d].name %q: must match %s", i, t.Name, peerTargetName)
+		}
+		if names[t.Name] {
+			return fmt.Errorf("peers.targets[%d].name %q: duplicate of another target or an observer", i, t.Name)
+		}
+		names[t.Name] = true
+		switch t.Alert {
+		case "always", "fallback":
+		default:
+			return fmt.Errorf("peers.targets[%d].alert %q: must be always or fallback", i, t.Alert)
+		}
+		for _, a := range t.After {
+			if !earlier[a] {
+				return fmt.Errorf("peers.targets[%d].after %q: must name a target listed before this one", i, a)
+			}
+		}
+		if len(t.Probes) == 0 {
+			return fmt.Errorf("peers.targets[%d] %q: needs at least one probe", i, t.Name)
+		}
+		for j, pr := range t.Probes {
+			if err := pr.validate(fmt.Sprintf("peers.targets[%d].probes[%d]", i, j)); err != nil {
+				return err
+			}
+		}
+		earlier[t.Name] = true
+	}
+	if p.PanopticonTarget != "" && !earlier[p.PanopticonTarget] {
+		return fmt.Errorf("peers.panopticon_target %q: must name a target", p.PanopticonTarget)
+	}
+	return nil
+}
+
+// TelegramURLBad reports a set api_url that is not an http or https URL.
+func (p PeersConfig) TelegramURLBad() bool {
+	return p.Telegram.APIURL != "" && httpURL(p.Telegram.APIURL) != nil
 }

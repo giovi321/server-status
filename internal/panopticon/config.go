@@ -106,6 +106,102 @@ type PublishedSystemd struct {
 	Exclude []string `json:"exclude"`
 }
 
+// PublishedPeerProbe mirrors config.PeerProbe. The URL keeps only scheme, host
+// and port. The peer key is a public key.
+type PublishedPeerProbe struct {
+	Name      string `json:"name,omitempty"`
+	Type      string `json:"type"`
+	Address   string `json:"address,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Connect   string `json:"connect,omitempty"`
+	Expect    string `json:"expect,omitempty"`
+	Interface string `json:"interface,omitempty"`
+	PeerKey   string `json:"peer_key,omitempty"`
+	MaxAge    string `json:"max_age,omitempty"`
+}
+
+// PublishedPeerObserver mirrors config.PeerObserver.
+type PublishedPeerObserver struct {
+	Name  string              `json:"name"`
+	URL   string              `json:"url,omitempty"`
+	Probe *PublishedPeerProbe `json:"probe,omitempty"`
+}
+
+// PublishedPeerTarget mirrors config.PeerTarget.
+type PublishedPeerTarget struct {
+	Name   string               `json:"name"`
+	After  []string             `json:"after,omitempty"`
+	Alert  string               `json:"alert"`
+	Probes []PublishedPeerProbe `json:"probes"`
+}
+
+// PublishedTelegram says whether the bot is set up and where it connects.
+// Token and chat id are never published.
+type PublishedTelegram struct {
+	Configured bool   `json:"configured"`
+	APIURL     string `json:"api_url,omitempty"`
+}
+
+// PublishedPeers mirrors config.PeersConfig without the mesh secrets and the
+// Telegram token and chat id.
+type PublishedPeers struct {
+	Enabled          bool                    `json:"enabled"`
+	Observer         bool                    `json:"observer"`
+	Name             string                  `json:"name,omitempty"`
+	Interval         string                  `json:"interval"`
+	DryRun           bool                    `json:"dry_run"`
+	Rank             []string                `json:"rank,omitempty"`
+	Listen           string                  `json:"listen,omitempty"`
+	Resolvers        []string                `json:"resolvers,omitempty"`
+	PanopticonTarget string                  `json:"panopticon_target,omitempty"`
+	Controls         []PublishedPeerProbe    `json:"controls"`
+	Observers        []PublishedPeerObserver `json:"observers"`
+	Targets          []PublishedPeerTarget   `json:"targets"`
+	Telegram         PublishedTelegram       `json:"telegram"`
+}
+
+func publishPeerProbe(p config.PeerProbe) PublishedPeerProbe {
+	out := PublishedPeerProbe{Name: p.Name, Type: p.Type, Address: p.Address, URL: cleanURL(p.URL),
+		Connect: p.Connect, Expect: p.Expect, Interface: p.Interface, PeerKey: p.PeerKey}
+	if p.MaxAge != 0 {
+		out.MaxAge = durationText(p.MaxAge)
+	}
+	return out
+}
+
+func publishPeers(c config.PeersConfig) PublishedPeers {
+	p := PublishedPeers{
+		Enabled: c.Enabled, Observer: c.Observer, Name: c.Name, Interval: durationText(c.Interval),
+		DryRun: c.DryRun, Rank: c.Rank, Listen: c.Listen, Resolvers: c.Resolvers,
+		PanopticonTarget: c.PanopticonTarget,
+		Controls:         make([]PublishedPeerProbe, 0, len(c.Controls)),
+		Observers:        make([]PublishedPeerObserver, 0, len(c.Observers)),
+		Targets:          make([]PublishedPeerTarget, 0, len(c.Targets)),
+		Telegram: PublishedTelegram{Configured: c.Telegram.Token != "" && c.Telegram.ChatID != "",
+			APIURL: cleanURL(c.Telegram.APIURL)},
+	}
+	for _, pr := range c.Controls {
+		p.Controls = append(p.Controls, publishPeerProbe(pr))
+	}
+	for _, o := range c.Observers {
+		po := PublishedPeerObserver{Name: o.Name, URL: cleanURL(o.URL)}
+		if o.Probe != nil {
+			pp := publishPeerProbe(*o.Probe)
+			po.Probe = &pp
+		}
+		p.Observers = append(p.Observers, po)
+	}
+	for _, t := range c.Targets {
+		pt := PublishedPeerTarget{Name: t.Name, After: t.After, Alert: t.Alert,
+			Probes: make([]PublishedPeerProbe, 0, len(t.Probes))}
+		for _, pr := range t.Probes {
+			pt.Probes = append(pt.Probes, publishPeerProbe(pr))
+		}
+		p.Targets = append(p.Targets, pt)
+	}
+	return p
+}
+
 // PublishedSmartSchedule mirrors config.SmartSchedule.
 type PublishedSmartSchedule struct {
 	Every  string `json:"every"`
@@ -146,6 +242,7 @@ type PublishedConfig struct {
 	SmartTests      PublishedSmartTests `json:"smart_tests"`
 	KernelLog       PublishedKernelLog  `json:"kernel_log"`
 	Systemd         PublishedSystemd    `json:"systemd"`
+	Peers           PublishedPeers      `json:"peers"`
 	StateDir        string              `json:"state_dir"`
 }
 
@@ -188,6 +285,7 @@ func BuildPublished(c config.Config) PublishedConfig {
 			LimitFactor: c.SmartTests.LimitFactor, LimitExtra: durationText(c.SmartTests.LimitExtra)},
 		KernelLog: PublishedKernelLog{Enabled: c.KernelLog.On(), Window: durationText(c.KernelLog.Window)},
 		Systemd:   PublishedSystemd{Exclude: append([]string{}, c.Systemd.Exclude...)},
+		Peers:     publishPeers(c.Peers),
 		StateDir:  c.StateDir,
 	}
 	if len(c.Disks) > 0 {

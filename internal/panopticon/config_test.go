@@ -21,6 +21,11 @@ var notPublished = map[string]string{
 	"sinks.password":     "credential",
 	"sinks.token":        "credential",
 	"control.http.token": "credential",
+
+	"peers.secret":           "mesh signing key",
+	"peers.previous_secret":  "mesh signing key accepted during rotation",
+	"peers.telegram.token":   "credential; only whether both token and chat id are set is published",
+	"peers.telegram.chat_id": "identifies the private chat; only whether both token and chat id are set is published",
 }
 
 // publishedPaths lists the leaves that are mapped into PublishedConfig.
@@ -36,6 +41,20 @@ var publishedPaths = []string{
 	"panopticon.enabled", "panopticon.kind", "panopticon.address", "panopticon.tags",
 	"panopticon.doc", "panopticon.container_labels",
 	"state_dir",
+	"peers.enabled", "peers.observer", "peers.name", "peers.interval", "peers.dry_run", "peers.rank",
+	"peers.listen", "peers.resolvers", "peers.panopticon_target",
+	"peers.controls.name", "peers.controls.type", "peers.controls.address", "peers.controls.url",
+	"peers.controls.connect", "peers.controls.expect", "peers.controls.interface", "peers.controls.peer_key",
+	"peers.controls.max_age",
+	"peers.observers.name", "peers.observers.url", "peers.observers.probe.name", "peers.observers.probe.type",
+	"peers.observers.probe.address", "peers.observers.probe.url", "peers.observers.probe.connect",
+	"peers.observers.probe.expect", "peers.observers.probe.interface", "peers.observers.probe.peer_key",
+	"peers.observers.probe.max_age",
+	"peers.targets.name", "peers.targets.after", "peers.targets.alert",
+	"peers.targets.probes.name", "peers.targets.probes.type", "peers.targets.probes.address",
+	"peers.targets.probes.url", "peers.targets.probes.connect", "peers.targets.probes.expect",
+	"peers.targets.probes.interface", "peers.targets.probes.peer_key", "peers.targets.probes.max_age",
+	"peers.telegram.api_url",
 	"kernel_log.enabled", "kernel_log.window", "systemd.exclude",
 	"smart_tests.enabled", "smart_tests.type", "smart_tests.schedule.every", "smart_tests.schedule.day",
 	"smart_tests.schedule.window", "smart_tests.disks", "smart_tests.arrays", "smart_tests.exclude",
@@ -59,6 +78,9 @@ func leaves(t reflect.Type, prefix string) []string {
 		path := prefix + name
 		ft := f.Type
 		if ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.Struct {
+			ft = ft.Elem()
+		}
+		if ft.Kind() == reflect.Ptr && ft.Elem().Kind() == reflect.Struct {
 			ft = ft.Elem()
 		}
 		if ft.Kind() == reflect.Struct {
@@ -90,6 +112,13 @@ func setLeaf(v reflect.Value, parts []string, set bool) {
 		}
 		if f.Type.Kind() == reflect.Struct {
 			setLeaf(fv, parts[1:], set)
+			return
+		}
+		if f.Type.Kind() == reflect.Ptr && f.Type.Elem().Kind() == reflect.Struct {
+			if fv.IsNil() {
+				fv.Set(reflect.New(f.Type.Elem()))
+			}
+			setLeaf(fv.Elem(), parts[1:], set)
 			return
 		}
 		if !set {
@@ -204,6 +233,12 @@ func cfgFixture() config.Config {
 		Rsnapshot: config.RsnapshotConfig{Configs: []config.RsnapshotEntry{{Path: "/etc/rsnapshot.conf", Name: "main", MaxAge: map[string]string{"daily": "30h"}}}, StuckAfter: "12h", Margin: "8h"},
 		Panopticon: config.PanopticonConfig{Enabled: true, Kind: "host", Address: "192.0.2.10",
 			Tags: []string{"web"}, Doc: "docs/hosts/host1.md", ContainerLabels: []string{"app.*"}},
+		Peers: config.PeersConfig{Enabled: true, Observer: true, Name: "host1", Interval: time.Minute,
+			Secret: "mesh_secret_value_0123456789abcdef", PreviousSecret: "old_mesh_secret_0123456789abcdef",
+			Telegram: config.TelegramConfig{Token: "123456:tg_token_value", ChatID: "-100777",
+				APIURL: "https://api.telegram.org"},
+			Observers: []config.PeerObserver{{Name: "observer-b", URL: "http://192.0.2.20:9465/x?y=z"}},
+		},
 	}
 }
 
@@ -215,7 +250,8 @@ func TestNoSecretShapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(b)
-	for _, bad := range []string{"hunter2-secret", "tok_abcdef123456", "hookpass", "hookuser", "mqttuser", "key=", "frag"} {
+	for _, bad := range []string{"hunter2-secret", "tok_abcdef123456", "hookpass", "hookuser", "mqttuser", "key=", "frag",
+		"mesh_secret_value_0123456789abcdef", "old_mesh_secret_0123456789abcdef", "123456:tg_token_value", "-100777"} {
 		if strings.Contains(s, bad) {
 			t.Errorf("payload contains %q: %s", bad, s)
 		}
@@ -232,7 +268,7 @@ func TestNoSecretShapes(t *testing.T) {
 		}
 	}
 	// What should be there is there.
-	for _, want := range []string{"192.0.2.5", "server-status", "example.net", "data1", "/etc/rsnapshot.conf", "docs/hosts/host1.md"} {
+	for _, want := range []string{"192.0.2.5", "server-status", "example.net", "data1", "/etc/rsnapshot.conf", "docs/hosts/host1.md", "192.0.2.20"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("payload lacks %q: %s", want, s)
 		}
