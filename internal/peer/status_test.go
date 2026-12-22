@@ -101,3 +101,31 @@ func TestTrackerStartsUnknown(t *testing.T) {
 		}
 	}
 }
+
+func TestTrackerRecoversThenFailsAgain(t *testing.T) {
+	tr := NewTracker([]string{"home"}, nil)
+	at := func(i int) time.Time { return statusT0.Add(time.Duration(i) * time.Minute) }
+	for i := 0; i < DownAfter; i++ {
+		tr.Update(at(i), failing())
+	}
+	tr.Update(at(10), passing())
+	var st TargetStatus
+	for i := 11; i < 11+DownAfter; i++ {
+		st = tr.Update(at(i), failing())["home"]
+	}
+	if st.State != StateDown || !st.Since.Equal(at(11)) {
+		t.Fatalf("got %+v", st)
+	}
+}
+
+func TestTrackerStaysDown(t *testing.T) {
+	tr := NewTracker([]string{"home"}, nil)
+	at := func(i int) time.Time { return statusT0.Add(time.Duration(i) * time.Minute) }
+	var st TargetStatus
+	for i := 0; i < DownAfter+2; i++ {
+		st = tr.Update(at(i), failing())["home"]
+	}
+	if st.State != StateDown || !st.Since.Equal(at(0)) || st.Failing != DownAfter+2 {
+		t.Fatalf("got %+v", st)
+	}
+}

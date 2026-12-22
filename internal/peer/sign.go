@@ -51,11 +51,8 @@ func Verify(k Keys, tsHeader, sigHeader string, body []byte, now time.Time) erro
 		return errors.New("malformed " + HeaderTime + " header")
 	}
 	skew := now.Sub(time.Unix(secs, 0))
-	if skew < 0 {
-		skew = -skew
-	}
-	if skew > SignWindow {
-		return fmt.Errorf("timestamp outside window: skew %s", skew)
+	if skew > SignWindow || skew < -SignWindow {
+		return fmt.Errorf("timestamp outside window: skew %s", absDuration(skew))
 	}
 	if !strings.HasPrefix(sigHeader, sigPrefix) {
 		return errors.New("unsupported signature version")
@@ -73,4 +70,15 @@ func Verify(k Keys, tsHeader, sigHeader string, body []byte, now time.Time) erro
 		}
 	}
 	return errors.New("signature mismatch")
+}
+
+// absDuration returns |d| without overflowing on the minimum duration.
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		if d == time.Duration(-1<<63) {
+			return time.Duration(1<<63 - 1)
+		}
+		return -d
+	}
+	return d
 }

@@ -60,6 +60,9 @@ func TestVerifyRejectsOutsideWindow(t *testing.T) {
 	if err := check(signNow.Add(121 * time.Second)); err == nil || !strings.Contains(err.Error(), "skew 2m1s") {
 		t.Fatalf("future: %v", err)
 	}
+	if err := check(time.Unix(1e14, 0)); err == nil {
+		t.Fatal("far future timestamp accepted")
+	}
 }
 
 func TestVerifyConstantTime(t *testing.T) {

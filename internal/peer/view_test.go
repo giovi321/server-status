@@ -37,6 +37,7 @@ func TestViewRoundTrip(t *testing.T) {
 func TestDecodeViewRejects(t *testing.T) {
 	cases := map[string][]byte{
 		"future version": []byte(`{"v":2,"observer":"observer-a","targets":{}}`),
+		"version zero":   []byte(`{"v":0,"observer":"observer-a","targets":{}}`),
 		"no observer":    []byte(`{"v":1,"observer":"","targets":{}}`),
 		"too big":        []byte(`{"v":1,"observer":"observer-a","pad":"` + strings.Repeat("x", 65<<10) + `"}`),
 		"not json":       []byte(`nope`),

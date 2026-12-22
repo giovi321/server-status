@@ -39,8 +39,11 @@ type Tracker struct {
 func NewTracker(targets []string, after map[string][]string) *Tracker {
 	t := &Tracker{
 		order:   append([]string(nil), targets...),
-		after:   after,
+		after:   make(map[string][]string, len(after)),
 		targets: make(map[string]*trackedTarget, len(targets)),
+	}
+	for n, deps := range after {
+		t.after[n] = append([]string(nil), deps...)
 	}
 	for _, n := range targets {
 		t.targets[n] = &trackedTarget{status: TargetStatus{State: StateUnknown}}

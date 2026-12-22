@@ -49,7 +49,7 @@ func DecodeView(body []byte) (View, error) {
 	if err := json.Unmarshal(body, &v); err != nil {
 		return View{}, fmt.Errorf("decode view: %w", err)
 	}
-	if v.V > ViewVersion {
+	if v.V < 1 || v.V > ViewVersion {
 		return View{}, fmt.Errorf("unsupported view version %d", v.V)
 	}
 	if v.Observer == "" {
