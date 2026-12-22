@@ -1,0 +1,110 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"time"
+
+	"github.com/giovi321/server-status/internal/config"
+	"github.com/giovi321/server-status/internal/peer"
+)
+
+const peersUsage = "usage: peers status|test-message"
+
+// peerLogf logs with the "peers: " prefix.
+func peerLogf(format string, args ...any) {
+	log.Printf("peers: "+format, args...)
+}
+
+// startPeers returns nil, nil when peers is not enabled. It starts the listener
+// when peers.listen is set (a bind failure is returned, and main logs it and
+// runs without peers) and runs the engine in a goroutine until ctx ends. The
+// engine's zero Deps fields are the production defaults: system time, probes
+// with the configured resolvers and wg show, a 10s proxy-less swap client keyed
+// by the mesh secrets, and Telegram.
+func startPeers(ctx context.Context, cfg config.Config, node string) (*peer.Engine, error) {
+	if !cfg.Peers.Enabled {
+		return nil, nil
+	}
+	eng, err := peer.New(cfg.Peers, node, cfg.StateDir, peer.Deps{Now: time.Now, Logf: peerLogf})
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Peers.Listen != "" {
+		keys := peer.Keys{Current: []byte(cfg.Peers.Secret)}
+		if cfg.Peers.PreviousSecret != "" {
+			keys.Previous = []byte(cfg.Peers.PreviousSecret)
+		}
+		self := cfg.Peers.Name
+		if self == "" {
+			self = node
+		}
+		var allowed []string
+		for _, o := range cfg.Peers.Observers {
+			allowed = append(allowed, o.Name)
+		}
+		l := &peer.Listener{
+			Addr: cfg.Peers.Listen, Keys: keys, Self: self, Allowed: allowed,
+			Accept: eng.Accept, Now: time.Now, Logf: peerLogf,
+		}
+		if err := l.Start(ctx); err != nil {
+			return nil, fmt.Errorf("peers listener %s: %w", cfg.Peers.Listen, err)
+		}
+	}
+	go eng.Run(ctx)
+	return eng, nil
+}
+
+// runPeersCLI handles "peers status" (one Tick without sending, prints the
+// metrics as indented JSON) and "peers test-message" (sends a test message
+// through Telegram, ignoring dry_run).
+func runPeersCLI(cfg config.Config, node string, args []string) error {
+	if len(args) != 1 {
+		return errors.New(peersUsage)
+	}
+	name := cfg.Peers.Name
+	if name == "" {
+		name = node
+	}
+	switch args[0] {
+	case "status":
+		dir, err := os.MkdirTemp("", "server-status-peers-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		pc := cfg.Peers
+		pc.DryRun = true
+		eng, err := peer.New(pc, node, dir, peer.Deps{
+			Now:  time.Now,
+			Logf: func(string, ...any) {},
+		})
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		eng.Tick(ctx)
+		out, err := json.MarshalIndent(eng.Metrics(), "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(out))
+		return nil
+	case "test-message":
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		tg := peer.NewTelegram(cfg.Peers.Telegram, peer.NewResolver(cfg.Peers.Resolvers))
+		if err := tg.Send(ctx, "Off-site watch: test from "+name); err != nil {
+			return err
+		}
+		fmt.Println("sent")
+		return nil
+	}
+	return errors.New(peersUsage)
+}
+

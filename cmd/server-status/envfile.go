@@ -17,7 +17,7 @@ const serviceEnvFile = "/etc/server-status/server-status.env"
 // loads the config, which may reference ${VAR} secrets.
 func readsEnvFile(cmd string) bool {
 	switch cmd {
-	case "smart-tests", "maintenance", "storage":
+	case "smart-tests", "maintenance", "storage", "peers":
 		return true
 	}
 	return false

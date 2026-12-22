@@ -80,6 +80,12 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "peers":
+			if err := runPeersCLI(cfg, dev.Node, flag.Args()[1:]); err != nil {
+				fmt.Fprintf(os.Stderr, "peers: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		case "storage":
 			if err := runStorage(cfg); err != nil {
 				fmt.Fprintf(os.Stderr, "storage: %v\n", err)
@@ -286,6 +292,16 @@ func main() {
 		}
 		log.Print("purged retained discovery; exiting")
 		return
+	}
+
+	// The peer mesh runs only in the long-lived agent, not for -once.
+	if !*once {
+		eng, err := startPeers(ctx, cfg, dev.Node)
+		if err != nil {
+			log.Printf("peers disabled: %v", err)
+		} else if eng != nil {
+			cols = append(cols, eng.Collector())
+		}
 	}
 
 	var ctrl *control.Server

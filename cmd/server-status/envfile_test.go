@@ -62,7 +62,7 @@ func TestLoadEnvFileMissingIsSilent(t *testing.T) {
 }
 
 func TestEnvFileSubcommands(t *testing.T) {
-	for _, c := range []string{"smart-tests", "maintenance", "storage"} {
+	for _, c := range []string{"smart-tests", "maintenance", "storage", "peers"} {
 		if !readsEnvFile(c) {
 			t.Errorf("%s does not read the env file", c)
 		}
