@@ -40,6 +40,13 @@ func (l *Listener) logf(format string, args ...any) {
 	}
 }
 
+func (l *Listener) now() time.Time {
+	if l.Now != nil {
+		return l.Now()
+	}
+	return time.Now()
+}
+
 // Handler serves POST SwapPath and nothing else.
 func (l *Listener) Handler() http.Handler {
 	return http.HandlerFunc(l.serve)
@@ -60,7 +67,7 @@ func (l *Listener) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
-	now := l.Now()
+	now := l.now()
 	// The signature is checked on the raw body before anything is decoded.
 	// The reason (which may carry the measured skew) goes to the log only.
 	if err := Verify(l.Keys, r.Header.Get(HeaderTime), r.Header.Get(HeaderSignature), body, now); err != nil {
@@ -103,7 +110,11 @@ func (l *Listener) Start(ctx context.Context) error {
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	go func() { _ = srv.Serve(ln) }()
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			l.logf("peer exchange: serve: %v", err)
+		}
+	}()
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

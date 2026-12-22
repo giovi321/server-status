@@ -2,6 +2,8 @@ package peer
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -91,5 +93,50 @@ func TestTelegramOKFalseWith200(t *testing.T) {
 	tg := NewTelegram(config.TelegramConfig{APIURL: srv.URL, Token: "123:abc", ChatID: "-100"}, nil)
 	if err := tg.Send(context.Background(), "hello"); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+func TestTelegramRedirectIsAnError(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("redirect was followed")
+	}))
+	defer target.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer srv.Close()
+	tg := NewTelegram(config.TelegramConfig{APIURL: srv.URL, Token: "123:abc", ChatID: "-100"}, nil)
+	err := tg.Send(context.Background(), "hello")
+	if err == nil || !strings.Contains(err.Error(), "302") {
+		t.Fatalf("error: %v", err)
+	}
+}
+
+func TestTelegramDescriptionBounded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		desc := "a\nb\x1b[31m" + strings.Repeat("x", 1000)
+		b, _ := json.Marshal(map[string]any{"ok": false, "description": desc})
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	tg := NewTelegram(config.TelegramConfig{APIURL: srv.URL, Token: "123:abc", ChatID: "-100"}, nil)
+	err := tg.Send(context.Background(), "hello")
+	if err == nil {
+		t.Fatal("want error")
+	}
+	msg := err.Error()
+	if strings.ContainsAny(msg, "\n\x1b") || len([]rune(msg)) > 200+len("telegram: HTTP 400: ") {
+		t.Fatalf("description not cleaned or bounded: %q", msg)
+	}
+}
+
+func TestTelegramFormattingRedacts(t *testing.T) {
+	tg := NewTelegram(config.TelegramConfig{APIURL: "https://api.example.org", Token: "123:abc", ChatID: "-100777"}, nil)
+	out := fmt.Sprintf("%v %+v %#v %s", tg, tg, tg, tg)
+	for _, secret := range []string{"123:abc", "-100777"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("formatted sender leaks %q: %s", secret, out)
+		}
 	}
 }

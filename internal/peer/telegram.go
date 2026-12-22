@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/giovi321/server-status/internal/config"
 )
@@ -20,6 +21,9 @@ const telegramTimeout = 15 * time.Second
 
 // maxTelegramReply bounds how much of an API reply is read.
 const maxTelegramReply = 64 << 10
+
+// maxDescriptionRunes bounds the API description kept in an error.
+const maxDescriptionRunes = 200
 
 // Telegram sends messages straight to the Bot API, without any relay.
 type Telegram struct {
@@ -36,10 +40,42 @@ func NewTelegram(c config.TelegramConfig, r *net.Resolver) *Telegram {
 		Token:  c.Token,
 		ChatID: c.ChatID,
 		Client: &http.Client{
-			Timeout:   telegramTimeout,
-			Transport: &http.Transport{Proxy: nil, DialContext: d.DialContext},
+			Timeout: telegramTimeout,
+			Transport: &http.Transport{
+				Proxy:               nil,
+				DialContext:         d.DialContext,
+				IdleConnTimeout:     90 * time.Second,
+				TLSHandshakeTimeout: 10 * time.Second,
+			},
+			// A redirect is an error, not something to follow: the reply of
+			// the first response is reported as "HTTP 30x".
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+}
+
+// String redacts the token and chat id, so a logged sender leaks neither.
+func (t *Telegram) String() string {
+	return "telegram{api_url=" + t.APIURL + " token=<redacted> chat_id=<redacted>}"
+}
+
+// GoString is String for %#v.
+func (t *Telegram) GoString() string { return t.String() }
+
+// cleanDescription keeps the first maxDescriptionRunes runes of s with control
+// characters replaced by spaces.
+func cleanDescription(s string) string {
+	out := make([]rune, 0, len(s))
+	for _, r := range s {
+		if len(out) >= maxDescriptionRunes {
+			break
+		}
+		if unicode.IsControl(r) {
+			r = ' '
+		}
+		out = append(out, r)
+	}
+	return string(out)
 }
 
 // Send posts text to the chat. It succeeds only on HTTP 200 with "ok": true.
@@ -66,6 +102,8 @@ func (t *Telegram) Send(ctx context.Context, text string) error {
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxTelegramReply))
+	// Drain a bounded rest so the connection can be reused.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxTelegramReply))
 	var reply struct {
 		OK          bool   `json:"ok"`
 		Description string `json:"description"`
@@ -74,7 +112,7 @@ func (t *Telegram) Send(ctx context.Context, text string) error {
 	if resp.StatusCode != http.StatusOK || !reply.OK {
 		msg := fmt.Sprintf("telegram: HTTP %d", resp.StatusCode)
 		if reply.Description != "" {
-			msg += ": " + reply.Description
+			msg += ": " + cleanDescription(reply.Description)
 		}
 		return errors.New(msg)
 	}

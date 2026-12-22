@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -26,8 +27,15 @@ func exView(observer string) View {
 type exFixture struct {
 	l      *Listener
 	srv    *httptest.Server
+	mu     sync.Mutex
 	got    []View
 	called int
+}
+
+func (f *exFixture) snapshot() (called int, got []View) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.called, append([]View(nil), f.got...)
 }
 
 func newExFixture(t *testing.T) *exFixture {
@@ -40,6 +48,8 @@ func newExFixture(t *testing.T) *exFixture {
 		Now:     func() time.Time { return exNow },
 		Logf:    func(string, ...any) {},
 		Accept: func(remote View, at time.Time) View {
+			f.mu.Lock()
+			defer f.mu.Unlock()
 			f.called++
 			f.got = append(f.got, remote)
 			return exView("observer-a")
@@ -75,8 +85,8 @@ func TestSwapRoundTrip(t *testing.T) {
 	if got.Observer != "observer-a" {
 		t.Fatalf("reply view: %+v", got)
 	}
-	if len(f.got) != 1 || f.got[0].Observer != "observer-b" {
-		t.Fatalf("Accept saw: %+v", f.got)
+	if _, seen := f.snapshot(); len(seen) != 1 || seen[0].Observer != "observer-b" {
+		t.Fatalf("Accept saw: %+v", seen)
 	}
 }
 
@@ -96,8 +106,8 @@ func TestListenerRejectsBadSignature(t *testing.T) {
 	if r2.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unsigned: status %d", r2.StatusCode)
 	}
-	if f.called != 0 {
-		t.Fatalf("Accept called %d times", f.called)
+	if n, _ := f.snapshot(); n != 0 {
+		t.Fatalf("Accept called %d times", n)
 	}
 }
 
@@ -110,8 +120,8 @@ func TestListenerRejectsUnknownObserver(t *testing.T) {
 			t.Fatalf("%s: status %d", name, resp.StatusCode)
 		}
 	}
-	if f.called != 0 {
-		t.Fatalf("Accept called %d times", f.called)
+	if n, _ := f.snapshot(); n != 0 {
+		t.Fatalf("Accept called %d times", n)
 	}
 }
 
@@ -130,8 +140,8 @@ func TestListenerRejectsOversize(t *testing.T) {
 	if resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	if f.called != 0 {
-		t.Fatalf("Accept called %d times", f.called)
+	if n, _ := f.snapshot(); n != 0 {
+		t.Fatalf("Accept called %d times", n)
 	}
 }
 

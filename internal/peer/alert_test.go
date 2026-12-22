@@ -566,3 +566,34 @@ func TestAlerterRecoveryToleratesClockSkew(t *testing.T) {
 		t.Fatalf("observer-a sent a second recovery: %+v", got)
 	}
 }
+
+func TestAlerterRecoveryIgnoresRecordBeforePreviousClose(t *testing.T) {
+	h := newHarness(t, "observer-a")
+	down1 := verdict("home", VerdictDown, at(-3), both, nil, nil)
+	up := verdict("home", VerdictUp, time.Time{}, nil, both, nil)
+	if p := h.step(at(0), []Verdict{down1}, twoViews(at(0)), false); len(p) != 1 {
+		t.Fatalf("first page: %+v", p)
+	}
+	// Recovery of the first episode goes out at +1m: Closed[home] = +1m.
+	if r := h.step(at(1), []Verdict{up}, twoViews(at(1)), false); len(r) != 1 || r[0].Kind != "recovery" {
+		t.Fatalf("first recovery: %+v", r)
+	}
+	// A leftover recovery record from observer-b, inside the 2 minute slack
+	// of the new episode's first page (+2m) but before the previous close.
+	stale := SentRecord{Event: "home-old-r", Target: "home", Severity: SeverityPage, Kind: "recovery", At: at(0).Add(30 * time.Second)}
+	withStale := func(now time.Time) map[string]Received {
+		v := twoViews(now)
+		rb := v["observer-b"]
+		rb.View.Sent = []SentRecord{stale}
+		v["observer-b"] = rb
+		return v
+	}
+	down2 := verdict("home", VerdictDown, at(2), both, nil, nil)
+	if p := h.step(at(2), []Verdict{down2}, withStale(at(2)), false); len(p) != 1 {
+		t.Fatalf("second page: %+v", p)
+	}
+	r := h.step(at(3), []Verdict{up}, withStale(at(3)), false)
+	if len(r) != 1 || r[0].Kind != "recovery" {
+		t.Fatalf("this observer must send its own recovery: %+v", r)
+	}
+}
