@@ -420,12 +420,16 @@ func (r *Runner) begin(now time.Time, run *Run, d *RunDisk) []Event {
 	if run.Type == "short" {
 		est = st.EstimateShort
 	}
-	limit := noEstimateLng
+	factor := r.cfg.LimitFactor
+	if factor <= 0 {
+		factor = 2
+	}
+	limit := time.Duration(float64(noEstimateLng) * factor / 2)
 	if run.Type == "short" {
-		limit = noEstimateSht
+		limit = time.Duration(float64(noEstimateSht) * factor / 2)
 	}
 	if est > 0 {
-		limit = 2*est + time.Hour
+		limit = time.Duration(factor*float64(est)) + r.cfg.LimitExtra
 	}
 	d.StartEntry = nil
 	if len(st.LogEntries) > 0 {

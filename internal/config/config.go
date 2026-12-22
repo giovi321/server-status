@@ -68,6 +68,12 @@ type SmartTestsConfig struct {
 	Stagger      time.Duration `yaml:"stagger"`
 	PollInterval time.Duration `yaml:"poll_interval"`
 	RunLimit     time.Duration `yaml:"run_limit"`
+	// LimitFactor and LimitExtra bound a running test: the limit is
+	// LimitFactor times the drive's estimate plus LimitExtra.
+	LimitFactor float64       `yaml:"limit_factor"`
+	LimitExtra  time.Duration `yaml:"limit_extra"`
+
+	limitFactorSet, limitExtraSet bool
 }
 
 // UnmarshalYAML reads the duration keys as text so that a day suffix works.
@@ -83,12 +89,24 @@ func (s *SmartTestsConfig) UnmarshalYAML(unmarshal func(interface{}) error) erro
 		Stagger      string        `yaml:"stagger"`
 		PollInterval string        `yaml:"poll_interval"`
 		RunLimit     string        `yaml:"run_limit"`
+		LimitFactor  *float64      `yaml:"limit_factor"`
+		LimitExtra   *string       `yaml:"limit_extra"`
 	}
 	if err := unmarshal(&raw); err != nil {
 		return err
 	}
 	*s = SmartTestsConfig{Enabled: raw.Enabled, Type: raw.Type, Schedule: raw.Schedule, Disks: raw.Disks,
 		Arrays: raw.Arrays, Exclude: raw.Exclude, MaxParallel: raw.MaxParallel}
+	if raw.LimitFactor != nil {
+		s.LimitFactor, s.limitFactorSet = *raw.LimitFactor, true
+	}
+	if raw.LimitExtra != nil {
+		v, err := parseDuration(*raw.LimitExtra)
+		if err != nil || v < 0 {
+			return fmt.Errorf("smart_tests.limit_extra %q: must be a duration of 0 or more such as 1h, 90m or 1d", *raw.LimitExtra)
+		}
+		s.LimitExtra, s.limitExtraSet = v, true
+	}
 	for _, d := range []struct {
 		key, text string
 		dst       *time.Duration
@@ -208,6 +226,12 @@ func (s SmartTestsConfig) validate() error {
 	}
 	if s.MaxParallel < 0 {
 		return fmt.Errorf("smart_tests.max_parallel %d: must be 0 or more", s.MaxParallel)
+	}
+	if !(s.LimitFactor >= 1 && s.LimitFactor <= 10) {
+		return fmt.Errorf("smart_tests.limit_factor %v: must be from 1 to 10", s.LimitFactor)
+	}
+	if s.LimitExtra < 0 {
+		return fmt.Errorf("smart_tests.limit_extra %v: must be 0 or more", s.LimitExtra)
 	}
 	return nil
 }
@@ -384,6 +408,12 @@ func (c *Config) applyDefaults() {
 	}
 	if s.RunLimit == 0 {
 		s.RunLimit = 7 * 24 * time.Hour
+	}
+	if !s.limitFactorSet {
+		s.LimitFactor = 2
+	}
+	if !s.limitExtraSet {
+		s.LimitExtra = time.Hour
 	}
 	if c.KernelLog.Window == 0 {
 		c.KernelLog.Window = time.Hour

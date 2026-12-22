@@ -116,6 +116,8 @@ smart_tests:
   stagger: 30s
   poll_interval: 10m
   run_limit: 7d
+  limit_factor: 2
+  limit_extra: 1h
 ```
 
 The block is off unless `enabled: true`. An absent block, or a block without `enabled: true`, runs nothing, publishes no topic and adds no manifest feature, so an upgrade changes nothing on a host that does not set it. The whole block is still validated when it is present, also with `enabled: false`. How a run works is on [SMART self-tests](../../metrics/smart-tests/).
@@ -134,8 +136,10 @@ The block is off unless `enabled: true`. An absent block, or a block without `en
 | `smart_tests.stagger` | duration | `30s` | Gap between two test starts on this host |
 | `smart_tests.poll_interval` | duration | `10m` | How often a running test is read |
 | `smart_tests.run_limit` | duration | `7d` | Disks not started this long after the run began are reported as `skipped` |
+| `smart_tests.limit_factor` | float | `2` | A test is stopped as `timeout` after `limit_factor` times the drive's own estimate plus `limit_extra`. From 1 to 10. Without an estimate it also stretches the fallback limits by `limit_factor / 2` |
+| `smart_tests.limit_extra` | duration | `1h` | Added on top of the scaled estimate. `0` or more |
 
-`stagger`, `poll_interval` and `run_limit` accept Go durations (`30s`, `10m`, `36h`) and whole days with a `d` suffix (`7d`). They must be positive. The agent loads no config with an unknown `type`, `every` or `disks`, a day out of range, a window that does not parse, a negative `max_parallel`, or `disks: arrays` with an empty list.
+`stagger`, `poll_interval`, `run_limit` and `limit_extra` accept Go durations (`30s`, `10m`, `36h`) and whole days with a `d` suffix (`7d`). All but `limit_extra` must be positive; `limit_extra` may be `0`. The agent loads no config with an unknown `type`, `every` or `disks`, a day out of range, a window that does not parse, a negative `max_parallel`, a `limit_factor` outside 1 to 10, a negative `limit_extra`, or `disks: arrays` with an empty list.
 
 The default weekly day, `sun`, can fall on the first Sunday of the month, when Debian's `checkarray` runs md checks. The busy check covers that: a disk of an array that is checking waits until the check ends (see [SMART self-tests](../../metrics/smart-tests/#busy-checks)).
 

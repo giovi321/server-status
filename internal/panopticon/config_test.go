@@ -40,6 +40,7 @@ var publishedPaths = []string{
 	"smart_tests.enabled", "smart_tests.type", "smart_tests.schedule.every", "smart_tests.schedule.day",
 	"smart_tests.schedule.window", "smart_tests.disks", "smart_tests.arrays", "smart_tests.exclude",
 	"smart_tests.max_parallel", "smart_tests.stagger", "smart_tests.poll_interval", "smart_tests.run_limit",
+	"smart_tests.limit_factor", "smart_tests.limit_extra",
 }
 
 // leaves returns the yaml path of every leaf field of t. A struct or a slice
@@ -48,6 +49,9 @@ func leaves(t reflect.Type, prefix string) []string {
 	var out []string
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
+		if !f.IsExported() {
+			continue // bookkeeping, not a config key
+		}
 		name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
 		if name == "" || name == "-" {
 			name = strings.ToLower(f.Name)
@@ -101,6 +105,8 @@ func setLeaf(v reflect.Value, parts []string, set bool) {
 			fv.SetBool(true)
 		case reflect.Int, reflect.Int64:
 			fv.SetInt(4242)
+		case reflect.Float64:
+			fv.SetFloat(4.5)
 		case reflect.Slice:
 			fv.Set(reflect.ValueOf([]string{"x"}))
 		case reflect.Map:

@@ -95,7 +95,15 @@ Tick: the loop that starts disks and polls runs every `min(stagger, poll_interva
 
 ### Timeouts
 
-A test that has not ended after twice the drive's own estimate plus 1 hour is stopped with `smartctl -X`, and the result is `timeout`. Without an estimate from the drive, the limit is 24 hours for a long test and 1 hour for a short one.
+A test that has not ended after `limit_factor` times the drive's own estimate plus `limit_extra` is stopped with `smartctl -X`, and the result is `timeout`. The defaults are a factor of 2 and an extra of 1 hour. Without an estimate from the drive, the limit is 24 hours for a long test and 1 hour for a short one, each multiplied by `limit_factor / 2`, so a factor of 3 gives 36 hours and 1 hour 30 minutes.
+
+A drive that is slow because the array is busy can need more than the default. An SMR drive with a 490 minute estimate gets 17 hours 20 minutes by default, and a long test under load can run past that. Raise the factor for such hosts:
+
+```yaml
+smart_tests:
+  limit_factor: 3   # 3 * 490 min + 1h = 25h30m
+  limit_extra: 1h
+```
 
 Two edge cases end the same way: a disk that stays absent from the topology until its limit ends as `timeout` without an abort or a report, and a disk whose status cannot be read until its limit ends as `error` after a best-effort `smartctl -X`.
 

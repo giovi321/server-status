@@ -179,7 +179,7 @@ Available from v1.6.0. Published retained, only when the `panopticon` section is
     "update": {"repo": "giovi321/server-status", "check_interval_seconds": 21600},
     "rsnapshot": {"configs": [], "stuck_after": "12h", "margin": "8h"},
     "panopticon": {"enabled": true, "kind": "host"},
-    "smart_tests": {"enabled": true, "type": "long", "schedule": {"every": "monthly", "day": "15", "window": "01:00-05:00"}, "disks": "all", "max_parallel": 0, "stagger": "30s", "poll_interval": "10m", "run_limit": "7d"},
+    "smart_tests": {"enabled": true, "type": "long", "schedule": {"every": "monthly", "day": "15", "window": "01:00-05:00"}, "disks": "all", "max_parallel": 0, "stagger": "30s", "poll_interval": "10m", "run_limit": "7d", "limit_factor": 2, "limit_extra": "1h"},
     "kernel_log": {"enabled": true, "window": "1h"},
     "state_dir": "/var/lib/server-status"
   },

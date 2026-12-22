@@ -220,7 +220,8 @@ type harness struct {
 
 func testConfig() config.SmartTestsConfig {
 	return config.SmartTestsConfig{Enabled: true, Type: "long", Schedule: monthly("1", "01:00-05:00"), Disks: "all",
-		Stagger: 0, PollInterval: 0, RunLimit: 7 * 24 * time.Hour}
+		Stagger: 0, PollInterval: 0, RunLimit: 7 * 24 * time.Hour,
+		LimitFactor: 2, LimitExtra: time.Hour}
 }
 
 // newHarness builds a runner over a topology. Drives are keyed by serial and
@@ -1171,4 +1172,52 @@ func TestRecoveredStatusFaultIsReportedAgain(t *testing.T) {
 	if n := len(ofKind(h.r.Step(t0.Add(3*time.Minute)), "runner_error")); n != 1 {
 		t.Fatalf("second failure: %d runner_errors, want it reported again", n)
 	}
+}
+
+// abortsBetween starts one disk and reports whether it was aborted at each of
+// the two offsets from the start.
+func limitProbe(t *testing.T, kind string, est time.Duration, mod func(*config.SmartTestsConfig), before, after time.Duration) {
+	t.Helper()
+	h := newHarness(t, map[string]string{"sda": "S1"}, nil, func(c *config.SmartTestsConfig) {
+		c.Type = kind
+		if mod != nil {
+			mod(c)
+		}
+	})
+	h.ctl.drives["S1"].estimate = est
+	h.r.Step(t0)
+	h.r.Step(t0.Add(before))
+	if h.ctl.count("abort") != 0 {
+		t.Fatalf("aborted before %v: %v", before, h.ctl.calls)
+	}
+	h.r.Step(t0.Add(after))
+	if h.ctl.count("abort") != 1 {
+		t.Fatalf("not aborted after %v: %v", after, h.ctl.calls)
+	}
+}
+
+func TestLimitDefaultFactor(t *testing.T) {
+	// 2*490m + 1h = 17h20m
+	limitProbe(t, "long", 490*time.Minute, nil, 17*time.Hour+19*time.Minute, 17*time.Hour+21*time.Minute)
+}
+
+func TestLimitFactorThree(t *testing.T) {
+	// 3*490m + 1h = 25h30m
+	limitProbe(t, "long", 490*time.Minute, func(c *config.SmartTestsConfig) { c.LimitFactor = 3 },
+		25*time.Hour+29*time.Minute, 25*time.Hour+31*time.Minute)
+}
+
+func TestLimitExtraApplies(t *testing.T) {
+	// 2*490m + 0 = 16h20m
+	limitProbe(t, "long", 490*time.Minute, func(c *config.SmartTestsConfig) { c.LimitExtra = 0 },
+		16*time.Hour+19*time.Minute, 16*time.Hour+21*time.Minute)
+}
+
+func TestLimitFactorStretchesNoEstimateFallback(t *testing.T) {
+	// long fallback 24h * 3/2 = 36h
+	limitProbe(t, "long", 0, func(c *config.SmartTestsConfig) { c.LimitFactor = 3 },
+		35*time.Hour+59*time.Minute, 36*time.Hour+1*time.Minute)
+	// short fallback 1h * 3/2 = 1h30m
+	limitProbe(t, "short", 0, func(c *config.SmartTestsConfig) { c.LimitFactor = 3 },
+		89*time.Minute, 91*time.Minute)
 }

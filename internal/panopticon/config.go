@@ -90,6 +90,8 @@ type PublishedSmartTests struct {
 	Stagger      string                 `json:"stagger"`
 	PollInterval string                 `json:"poll_interval"`
 	RunLimit     string                 `json:"run_limit"`
+	LimitFactor  float64                `json:"limit_factor"`
+	LimitExtra   string                 `json:"limit_extra"`
 }
 
 // PublishedKernelLog mirrors config.KernelLogConfig. Enabled is the effective
@@ -176,7 +178,8 @@ func BuildPublished(c config.Config) PublishedConfig {
 				Day: c.SmartTests.Schedule.Day, Window: c.SmartTests.Schedule.Window},
 			Disks: c.SmartTests.Disks, Arrays: c.SmartTests.Arrays, Exclude: c.SmartTests.Exclude,
 			MaxParallel: c.SmartTests.MaxParallel, Stagger: durationText(c.SmartTests.Stagger),
-			PollInterval: durationText(c.SmartTests.PollInterval), RunLimit: durationText(c.SmartTests.RunLimit)},
+			PollInterval: durationText(c.SmartTests.PollInterval), RunLimit: durationText(c.SmartTests.RunLimit),
+			LimitFactor: c.SmartTests.LimitFactor, LimitExtra: durationText(c.SmartTests.LimitExtra)},
 		KernelLog: PublishedKernelLog{Enabled: c.KernelLog.On(), Window: durationText(c.KernelLog.Window)},
 		StateDir:  c.StateDir,
 	}

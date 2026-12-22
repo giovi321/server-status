@@ -259,6 +259,11 @@ func TestSmartTestsInvalid(t *testing.T) {
 		{"poll_interval", "smart_tests:\n  poll_interval: -5m\n", "smart_tests.poll_interval"},
 		{"run_limit", "smart_tests:\n  run_limit: 7x\n", "smart_tests.run_limit"},
 		{"max_parallel", "smart_tests:\n  max_parallel: -1\n", "smart_tests.max_parallel"},
+		{"limit_factor low", "smart_tests:\n  limit_factor: 0.5\n", "smart_tests.limit_factor"},
+		{"limit_factor zero", "smart_tests:\n  limit_factor: 0\n", "smart_tests.limit_factor"},
+		{"limit_factor high", "smart_tests:\n  limit_factor: 11\n", "smart_tests.limit_factor"},
+		{"limit_extra negative", "smart_tests:\n  limit_extra: -1h\n", "smart_tests.limit_extra"},
+		{"limit_extra junk", "smart_tests:\n  limit_extra: soon\n", "smart_tests.limit_extra"},
 		{"invalid while disabled", "smart_tests:\n  enabled: false\n  type: medium\n", "smart_tests.type"},
 	}
 	for _, c := range cases {
@@ -380,5 +385,26 @@ func TestKernelLogWindowRefusesBelowFiveMinutes(t *testing.T) {
 	cfg, err := loadKernelYAML(t, "kernel_log:\n  window: 5m\n")
 	if err != nil || cfg.KernelLog.Window != 5*time.Minute {
 		t.Fatalf("5m is the lower bound: %v %v", cfg.KernelLog.Window, err)
+	}
+}
+
+func TestSmartTestsLimitKeys(t *testing.T) {
+	cfg, err := Load("testdata/minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SmartTests.LimitFactor != 2 || cfg.SmartTests.LimitExtra != time.Hour {
+		t.Fatalf("defaults %v %v", cfg.SmartTests.LimitFactor, cfg.SmartTests.LimitExtra)
+	}
+	cfg, err = loadInline(t, "smart_tests:\n  limit_factor: 3\n  limit_extra: 0s\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SmartTests.LimitFactor != 3 || cfg.SmartTests.LimitExtra != 0 {
+		t.Fatalf("set %v %v", cfg.SmartTests.LimitFactor, cfg.SmartTests.LimitExtra)
+	}
+	cfg, err = loadInline(t, "smart_tests:\n  limit_factor: 10\n  limit_extra: 1d\n")
+	if err != nil || cfg.SmartTests.LimitExtra != 24*time.Hour {
+		t.Fatalf("%v %+v", err, cfg.SmartTests)
 	}
 }
