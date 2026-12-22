@@ -212,10 +212,10 @@ peers:
 |-------|------|---------|-------------|
 | `enabled` | bool | `false` | Switches peer watch on |
 | `observer` | bool | `false` | This host is an observer: it votes and sends messages. Without it the host only probes and publishes metrics |
-| `name` | string | `node` | This host's name in views and messages. Must not be empty or contain `/`, `+`, `#` or whitespace |
-| `interval` | duration | `60s` | Probe and exchange cycle. Between `15s` and `5m` |
+| `name` | string | `node` | This host's name in views and messages. Defaults to the top-level `node`; set one of the two, or the config is refused. Must not contain `/`, `+`, `#` or whitespace |
+| `interval` | duration | `60s` | Probe and exchange cycle. Between `15s` and `5m`. Use the same value on every observer |
 | `dry_run` | bool | `false` | Log the messages instead of sending them |
-| `rank` | list | (none) | Observer names in sending order, the same on every observer. An observer must list its own name, every name must be this observer or a configured observer, and none may repeat |
+| `rank` | list | (none) | Observer names in sending order, the same on every observer. An observer must list its own name, every name must match this observer or a configured observer exactly, case included, and none may repeat (ignoring case) |
 | `listen` | string | (none) | `ip:port` of the view listener. A specific IP address, no wildcard and no host name. Empty: this host does not listen |
 | `secret` | string | (none) | Mesh signing key, at least 32 bytes. Required for an observer. Use `${VAR}` |
 | `previous_secret` | string | (none) | Old key, accepted for verification only, during rotation. At least 32 bytes when set |

@@ -17,6 +17,8 @@ Everything on this page is off by default. Without `peers.enabled: true` the age
 
 Each observer is also a target of the other observers, under its own name. The names `controls` and those of other targets and observers are not available: names are unique, ignoring case, and `controls` is reserved.
 
+An observer's sinks (its MQTT broker, say) may sit inside the watched site. Peer watch starts before the sinks connect and keeps watching and alerting while none of them can be reached; the agent retries them in the background.
+
 The examples on this page use two observers, `observer-a` (a VPS with a public address) and `observer-b` (behind NAT), watching a site called `home` and a monitoring core called `panopticon`.
 
 ## Prerequisite: a direct tunnel between observers
@@ -52,7 +54,7 @@ The agents talk only over this tunnel, with no public fallback, so nothing new l
 
 ## Probes and the three-cycle rule
 
-Every cycle (`peers.interval`, 60 seconds by default) an observer runs every probe of every target. A target is down for this observer only when every one of its probes fails in 3 consecutive cycles. One answering probe keeps it up. Probe types:
+Every cycle (`peers.interval`, 60 seconds by default) an observer runs every probe of every target. Give every observer the same `interval`: freshness and the holds below are counted in cycles and minutes that assume the observers keep the same pace. A target is down for this observer only when every one of its probes fails in 3 consecutive cycles. One answering probe keeps it up. Probe types:
 
 | Type | Checks | Needs |
 |------|--------|-------|
@@ -96,7 +98,7 @@ The `alert` field of a target decides when its messages go out:
 
 ## One sender
 
-Observers are ranked in `peers.rank`, the same order on every observer. For each event the first counting observer in the order sends. The next observer waits 2 minutes per higher-ranked counting observer, and sends only if no other observer has published a matching sent record for that event in its view. A recovery follows the same rule, and is sent only after a problem message for that episode was sent. Each message carries an event id, and the views carry the last 20 messages sent, so a restart does not resend.
+Observers are ranked in `peers.rank`, the same order on every observer. For each event the first counting observer in the order sends. The next observer waits 2 minutes per higher-ranked counting observer, and sends only if no other observer has published a matching sent record for that event in its view. A recovery follows the same rule, and is sent only after a problem message for that episode was sent. It waits until every observer that saw the target down during the episode counts it up again: while one of them has just restarted, abstains or has a stale view, the others' "up" is held for up to 15 minutes. Each message carries an event id, and the views carry the last 20 messages sent, so a restart does not resend.
 
 ## Messages
 
@@ -163,6 +165,8 @@ peers:
         - {name: health, type: http, url: "http://192.0.2.20:8080/api/health", expect: 2xx}
 ```
 
+Set `name`, or the top-level `node` it defaults to: with neither the config is refused.
+
 `observer-b` has the same shape with `name: observer-b`, no `listen`, the entry `observers: [{name: observer-a, url: "http://198.51.100.1:9480"}]` to dial `observer-a`, and the same `rank`, `secret` and targets. `observer-a` lists `observer-b` without a `url`, because `observer-b` dials it.
 
 ### Secrets
@@ -179,6 +183,8 @@ An observer must not depend on the watched site's DNS. If the site runs the reso
 
 - `resolvers` lists DNS servers (`ip:port`) the probes and the Telegram client ask instead of the system resolver. A server that stays silent is tried last for 30 seconds, so one dead server does not slow every probe
 - `connect` on an `http` probe dials a fixed `ip:port` while the request keeps the URL's host name, so TLS and the `Host` header stay right and no DNS is needed
+
+If the `listen` address cannot be bound at start (the tunnel interface is not up yet, or the port is still held), the agent logs it and retries every 30 seconds. The observer starts probing and voting only once its listener is up.
 
 ## Ledger
 
