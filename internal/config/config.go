@@ -738,10 +738,14 @@ func (p PeersConfig) validate() error {
 			return fmt.Errorf("peers.telegram: an observer that is not in dry_run needs token and chat_id")
 		}
 	}
+	// Rank entries must match the names exactly, case included: the alerter
+	// ranks by exact name, and an entry that differs only in case would leave
+	// an observer unranked and let two of them page. Duplicates are refused
+	// ignoring case.
 	own := false
-	known := map[string]bool{strings.ToLower(p.Name): true}
+	known := map[string]bool{p.Name: true}
 	for _, o := range p.Observers {
-		known[strings.ToLower(o.Name)] = true
+		known[o.Name] = true
 	}
 	seenRank := map[string]bool{}
 	for _, r := range p.Rank {
@@ -753,12 +757,12 @@ func (p PeersConfig) validate() error {
 			if seenRank[lr] {
 				return fmt.Errorf("peers.rank %q: listed twice", r)
 			}
-			if !known[lr] {
-				return fmt.Errorf("peers.rank %q: neither this observer nor a configured observer", r)
+			if !known[r] {
+				return fmt.Errorf("peers.rank %q: neither this observer nor a configured observer (names must match exactly, case included)", r)
 			}
 		}
 		seenRank[lr] = true
-		own = own || lr == strings.ToLower(p.Name)
+		own = own || r == p.Name
 	}
 	if p.Observer && !own {
 		return fmt.Errorf("peers.rank: must list this observer's own name %q", p.Name)
