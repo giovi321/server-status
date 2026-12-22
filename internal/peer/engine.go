@@ -199,7 +199,13 @@ func (e *Engine) Tick(ctx context.Context) {
 func (e *Engine) apply(now time.Time, results map[string][]ProbeResult, controls, primary bool) []Message {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.statuses = e.tracker.Update(now, results)
+	if controls {
+		e.statuses = e.tracker.Update(now, results)
+	} else {
+		// Cut off: this cycle's failures say nothing about the targets.
+		e.tracker.Abstain()
+		e.statuses = e.tracker.Update(now, nil)
+	}
 	e.controls = controls
 	e.primary = primary
 	e.own = e.buildView(now)

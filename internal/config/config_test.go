@@ -516,6 +516,19 @@ func TestPeersPrimaryProbeList(t *testing.T) {
 	}
 }
 
+func TestPeersPrimaryProbeAlias(t *testing.T) {
+	cfg, err := loadPeersEdited(t,
+		[2]string{fixturePrimary, ""},
+		[2]string{"  targets:\n", "  primary_probe: *ctl\n  targets:\n"},
+		[2]string{"    - name: control-1\n", "    - &ctl\n      name: control-1\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pp := cfg.Peers.PrimaryProbes; len(pp) != 1 || pp[0].Name != "control-1" {
+		t.Fatalf("primary probes: %+v", pp)
+	}
+}
+
 func TestPeersPrimaryRole(t *testing.T) {
 	cfg, err := loadPeersEdited(t, [2]string{"role: backup", "role: primary"}, [2]string{fixturePrimary, ""})
 	if err != nil {

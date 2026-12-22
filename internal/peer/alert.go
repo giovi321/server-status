@@ -139,6 +139,7 @@ func (a *Alerter) stepTarget(now time.Time, v Verdict, own View, panopticonUp, p
 		m := Message{Event: eventID(v.Target, ep.Start), Target: v.Target, Severity: SeverityPage, Kind: KindProblem}
 		m.Defer = a.backup && primaryUp
 		fv := v
+		fv.Since = ep.Start
 		fv.AfterUp = a.afterUp(v.Target, own)
 		m.Text = FormatMessage(m, fv, own, now, a.backup && !primaryUp, a.loc)
 		return m, true

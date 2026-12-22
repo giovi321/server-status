@@ -52,7 +52,7 @@ Controls are probes to places that should always answer, such as a public resolv
 The `alert` field of a target decides when its messages go out:
 
 - `always`: the messages are sent whatever else is up. Use it for the site itself
-- `fallback` (the default): the messages are held back while the target named by `peers.panopticon_target` is up, because the monitoring core pages for them as usual. When that target is down or unknown, the observer sends directly
+- `fallback` (the default): pages are held back while the target named by `peers.panopticon_target` is up, because the monitoring core pages for them as usual. When that target is down or unknown, the observer sends directly. A recovery always follows a page that went out
 
 A recovery is sent only after a page for that episode. Each message carries an event id, and the observer keeps a ledger, so a restart does not resend.
 

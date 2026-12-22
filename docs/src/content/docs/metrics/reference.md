@@ -241,7 +241,7 @@ Published by hosts with `peers.enabled`. Component `peer`, named Peer watch, so 
 | `<target>/since` | `<name> since` | | text | diagnostic | RFC 3339 UTC time the current state began. Empty while unknown |
 | `<target>/verdict` | `<name> verdict` | | text | diagnostic | Published only on observers: this observer's verdict, one of `up`, `down`, `cut_off`, `unknown` |
 | `controls` | Controls reachable | | binary_sensor | diagnostic | `ON` when at least one control probe answers, and always `ON` on a host with no controls. `OFF` means this observer abstains |
-| `primary` | Primary observer reachable | | binary_sensor | diagnostic | Published only on a backup observer: `ON` when at least one `primary_probe` answered in the last cycle. While `ON` the backup sends nothing |
+| `primary` | Primary observer reachable | | binary_sensor | diagnostic | Published only on a backup observer: `ON` when at least one `primary_probe` answered in the last cycle. While `ON` the backup sends nothing except the recovery of a page it sent itself |
 
 The values are this host's own view: observers do not exchange views.
 

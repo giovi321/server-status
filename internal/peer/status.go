@@ -100,6 +100,19 @@ func (t *Tracker) Update(now time.Time, results map[string][]ProbeResult) map[st
 	return out
 }
 
+// Abstain is called instead of Update on a cycle whose results do not count
+// (this observer's controls failed): every status is kept, and a failure
+// streak still in progress is dropped, so failures seen while cut off never
+// count toward a down state.
+func (t *Tracker) Abstain() {
+	for _, tt := range t.targets {
+		if tt.status.State != StateDown && tt.status.Failing > 0 {
+			tt.status.Failing = 0
+			tt.streakStart = time.Time{}
+		}
+	}
+}
+
 func (t *Tracker) gated(name string) bool {
 	for _, dep := range t.after[name] {
 		d, ok := t.targets[dep]

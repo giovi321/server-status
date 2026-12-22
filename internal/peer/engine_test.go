@@ -354,6 +354,41 @@ func TestScenarioOwnLinkLoss(t *testing.T) {
 	}
 }
 
+// TestScenarioControlsBackBeforeTargets: after a cut, the controls answer
+// one cycle before the targets do. Failures seen while cut off do not count,
+// so the target is down only after 3 counted cycles and pages after a full
+// hold from then.
+func TestScenarioControlsBackBeforeTargets(t *testing.T) {
+	clock := &fakeClock{t: engT0}
+	ps := newProbeSet()
+	ra := &recorder{}
+	a := newEngine(t, engCfg("observer-a", config.RolePrimary), ra.deps(clock, ps))
+	run(clock, 0, 2, nil, a)
+	ps.setFail("ctl", true)
+	ps.setFail("home", true)
+	run(clock, 2, 12, nil, a)
+	if m, ok := findMetric(a.Metrics(), "home", "reachable"); !ok || m.Value != true {
+		t.Fatalf("home while cut off: %+v", m)
+	}
+	ps.setFail("ctl", false) // home still fails from minute 12
+	run(clock, 12, 17, nil, a)
+	for _, s := range ra.sends() {
+		if strings.Contains(s, "home down") {
+			t.Fatalf("paged without a full hold after the cut: %q", ra.sends())
+		}
+	}
+	run(clock, 17, 18, nil, a)
+	var pages []string
+	for _, s := range ra.sends() {
+		if strings.Contains(s, "home down") {
+			pages = append(pages, s)
+		}
+	}
+	if len(pages) != 1 || !strings.Contains(pages[0], "Since 12:12 UTC (5 min)") {
+		t.Fatalf("pages: %q", pages)
+	}
+}
+
 // TestScenarioPanopticonDownHomeUp: Panopticon fails with home and the
 // tunnel up; it is an always target, so the primary pages.
 func TestScenarioPanopticonDownHomeUp(t *testing.T) {

@@ -569,20 +569,24 @@ func (p *PeersConfig) UnmarshalYAML(n *yaml.Node) error {
 	*p = PeersConfig{Enabled: raw.Enabled, Observer: raw.Observer, Name: raw.Name, DryRun: raw.DryRun,
 		Role: raw.Role, Resolvers: raw.Resolvers, PanopticonTarget: raw.PanopticonTarget,
 		Controls: raw.Controls, Targets: raw.Targets, Telegram: raw.Telegram}
-	switch raw.PrimaryProbe.Kind {
+	pn := &raw.PrimaryProbe
+	if pn.Kind == yaml.AliasNode && pn.Alias != nil {
+		pn = pn.Alias
+	}
+	switch pn.Kind {
 	case 0:
 	case yaml.MappingNode:
 		var one PeerProbe
-		if err := raw.PrimaryProbe.Decode(&one); err != nil {
+		if err := pn.Decode(&one); err != nil {
 			return err
 		}
 		p.PrimaryProbes = []PeerProbe{one}
 	case yaml.SequenceNode:
-		if err := raw.PrimaryProbe.Decode(&p.PrimaryProbes); err != nil {
+		if err := pn.Decode(&p.PrimaryProbes); err != nil {
 			return err
 		}
 	default:
-		if raw.PrimaryProbe.Tag != "!!null" {
+		if pn.Tag != "!!null" {
 			return fmt.Errorf("peers.primary_probe (line %d): must be a probe or a list of probes", raw.PrimaryProbe.Line)
 		}
 	}
