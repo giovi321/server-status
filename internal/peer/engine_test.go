@@ -16,7 +16,7 @@ import (
 
 var engT0 = time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
 
-// fakeClock is a settable clock shared by engines, probes and listeners.
+// fakeClock is a settable clock shared by engines and probes.
 type fakeClock struct {
 	mu sync.Mutex
 	t  time.Time
@@ -91,24 +91,26 @@ func tcpCfg(name, addr string) config.PeerProbe {
 }
 
 // engCfg is an observer config with home, tunnel (after home) and panopticon
-// (after home and tunnel) as targets.
-func engCfg(name string, observers ...config.PeerObserver) config.PeersConfig {
-	return config.PeersConfig{
+// (after tunnel) as targets. A backup probes its primary with "primary".
+func engCfg(name, role string) config.PeersConfig {
+	c := config.PeersConfig{
 		Enabled:          true,
 		Observer:         true,
+		Role:             role,
 		Name:             name,
 		Interval:         time.Minute,
-		Rank:             []string{"observer-a", "observer-b"},
-		Secret:           strings.Repeat("s", 32),
 		PanopticonTarget: "panopticon",
 		Controls:         []config.PeerProbe{tcpCfg("ctl", "192.0.2.1:443")},
-		Observers:        observers,
 		Targets: []config.PeerTarget{
 			{Name: "home", Alert: "always", Probes: []config.PeerProbe{tcpCfg("home", "198.51.100.1:443")}},
 			{Name: "tunnel", Alert: "fallback", After: []string{"home"}, Probes: []config.PeerProbe{tcpCfg("tunnel", "198.51.100.1:51820")}},
-			{Name: "panopticon", Alert: "always", After: []string{"home", "tunnel"}, Probes: []config.PeerProbe{tcpCfg("panopticon", "198.51.100.2:443")}},
+			{Name: "panopticon", Alert: "always", After: []string{"tunnel"}, Probes: []config.PeerProbe{tcpCfg("panopticon", "198.51.100.2:443")}},
 		},
 	}
+	if role == config.RoleBackup {
+		c.PrimaryProbes = []config.PeerProbe{tcpCfg("primary", "203.0.113.10:443")}
+	}
+	return c
 }
 
 func findMetric(ms []model.Metric, key, inst string) (model.Metric, bool) {
@@ -120,21 +122,80 @@ func findMetric(ms []model.Metric, key, inst string) (model.Metric, bool) {
 	return model.Metric{}, false
 }
 
-// remoteDown is observer-b's view seeing home down since engT0.
-func remoteDown(at time.Time) View {
-	return View{V: 1, Observer: "observer-b", At: at, Controls: true,
-		Targets: map[string]TargetStatus{"home": {State: StateDown, Since: engT0}}}
+// recorder collects sends and log lines.
+type recorder struct {
+	mu    sync.Mutex
+	sent  []string
+	lines []string
+	fail  int // fail this many sends first
+}
+
+func (r *recorder) deps(clock *fakeClock, ps *probeSet) Deps {
+	return Deps{Now: clock.now, Probe: ps.factory,
+		Send: func(_ context.Context, text string) error {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.fail > 0 {
+				r.fail--
+				return errors.New("telegram: HTTP 502")
+			}
+			r.sent = append(r.sent, text)
+			return nil
+		},
+		Logf: func(f string, a ...any) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.lines = append(r.lines, fmt.Sprintf(f, a...))
+		}}
+}
+
+func (r *recorder) sends() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.sent...)
+}
+
+func (r *recorder) logged(sub string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, l := range r.lines {
+		if strings.Contains(l, sub) {
+			n++
+		}
+	}
+	return n
+}
+
+// run ticks every engine once per minute for minutes from..to-1.
+func run(clock *fakeClock, from, to int, before func(min int), es ...*Engine) {
+	for m := from; m < to; m++ {
+		clock.set(engT0.Add(time.Duration(m) * time.Minute))
+		if before != nil {
+			before(m)
+		}
+		for _, e := range es {
+			e.Tick(context.Background())
+		}
+	}
+}
+
+func newEngine(t *testing.T, cfg config.PeersConfig, d Deps) *Engine {
+	t.Helper()
+	e, err := New(cfg, "node1", t.TempDir(), d)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	e.alerter.SetLocation(time.UTC)
+	return e
 }
 
 func TestEngineMetricsShape(t *testing.T) {
 	clock := &fakeClock{t: engT0}
 	ps := newProbeSet()
 	ps.setFail("tunnel", true) // first failure: tunnel stays unknown, panopticon is gated
-	e, err := New(engCfg("observer-a", config.PeerObserver{Name: "observer-b"}), "node1", t.TempDir(),
-		Deps{Now: clock.now, Probe: ps.factory, Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+	r := &recorder{}
+	e := newEngine(t, engCfg("observer-b", config.RoleBackup), r.deps(clock, ps))
 	e.Tick(context.Background())
 	ms := e.Metrics()
 	m, ok := findMetric(ms, "home", "reachable")
@@ -144,13 +205,16 @@ func TestEngineMetricsShape(t *testing.T) {
 	if m, ok := findMetric(ms, "home", "since"); !ok || m.Value != engT0.Format(time.RFC3339) || m.Kind != model.KindText {
 		t.Fatalf("home since: %+v", m)
 	}
-	if m, ok := findMetric(ms, "home", "verdict"); !ok || m.Value != string(VerdictUp) || m.Kind != model.KindText {
+	if m, ok := findMetric(ms, "home", "verdict"); !ok || m.Value != string(VerdictUp) {
 		t.Fatalf("home verdict: %+v", m)
 	}
-	if m, ok := findMetric(ms, "controls", ""); !ok || m.Value != true || m.Kind != model.KindBinarySensor || m.Component != "peer" {
+	if m, ok := findMetric(ms, "controls", ""); !ok || m.Value != true || m.Kind != model.KindBinarySensor {
 		t.Fatalf("controls: %+v", m)
 	}
-	for _, k := range []string{"tunnel", "panopticon", "observer-b"} {
+	if m, ok := findMetric(ms, "primary", ""); !ok || m.Value != true || m.Kind != model.KindBinarySensor {
+		t.Fatalf("primary: %+v", m)
+	}
+	for _, k := range []string{"tunnel", "panopticon"} {
 		if m, ok := findMetric(ms, k, "reachable"); ok {
 			t.Fatalf("%s reachable present while unknown: %+v", k, m)
 		}
@@ -162,64 +226,236 @@ func TestEngineMetricsShape(t *testing.T) {
 	if err != nil || len(got) != len(ms) {
 		t.Fatalf("Collect: %d metrics, %v", len(got), err)
 	}
-	if c := e.Collector(); c.Name() != "peer" || !c.Available() {
-		t.Fatalf("collector name %q available %v", c.Name(), c.Available())
+	v := e.View()
+	if v.Role != config.RoleBackup || v.Primary == nil || !*v.Primary {
+		t.Fatalf("view: %+v", v)
+	}
+
+	// The primary publishes no primary item.
+	p := newEngine(t, engCfg("observer-a", config.RolePrimary), r.deps(clock, ps))
+	p.Tick(context.Background())
+	if m, ok := findMetric(p.Metrics(), "primary", ""); ok {
+		t.Fatalf("primary item on the primary: %+v", m)
+	}
+	if p.View().Primary != nil {
+		t.Fatal("primary_up in the primary's view")
 	}
 }
 
-// pageTicks drives an engine whose home probe fails while observer-b's
-// view also says home down, for ticks at minutes from..to-1.
-func pageTicks(e *Engine, clock *fakeClock, from, to int) {
-	for m := from; m < to; m++ {
-		now := engT0.Add(time.Duration(m) * time.Minute)
-		clock.set(now)
-		e.Accept(remoteDown(now), now)
-		e.Tick(context.Background())
+func TestEngineNonObserverWatchesTargetsOnly(t *testing.T) {
+	clock := &fakeClock{t: engT0}
+	ps := newProbeSet()
+	ps.setFail("observer-a", true)
+	r := &recorder{}
+	cfg := config.PeersConfig{Enabled: true, Name: "home", Interval: time.Minute, Targets: []config.PeerTarget{
+		{Name: "observer-a", Alert: "fallback", Probes: []config.PeerProbe{tcpCfg("observer-a", "192.0.2.10:22")}},
+		{Name: "observer-b", Alert: "fallback", Probes: []config.PeerProbe{tcpCfg("observer-b", "192.0.2.20:22")}},
+	}}
+	e := newEngine(t, cfg, r.deps(clock, ps))
+	run(clock, 0, 30, nil, e)
+	ms := e.Metrics()
+	if m, ok := findMetric(ms, "observer-a", "reachable"); !ok || m.Value != false {
+		t.Fatalf("observer-a: %+v", m)
+	}
+	if m, ok := findMetric(ms, "observer-b", "reachable"); !ok || m.Value != true {
+		t.Fatalf("observer-b: %+v", m)
+	}
+	if _, ok := findMetric(ms, "observer-a", "verdict"); ok {
+		t.Fatal("verdict on a host that is not an observer")
+	}
+	if len(r.sends()) != 0 || r.logged("dry run") != 0 {
+		t.Fatalf("a host that is not an observer handled messages: %v", r.sends())
 	}
 }
 
-func TestEngineDryRunLogsInsteadOfSending(t *testing.T) {
+// TestScenarioHomeDown: both observers see home down. The primary pages once
+// and recovers once; the backup, whose primary answers, only logs.
+func TestScenarioHomeDown(t *testing.T) {
+	clock := &fakeClock{t: engT0}
+	ps := newProbeSet()
+	ra, rb := &recorder{}, &recorder{}
+	a := newEngine(t, engCfg("observer-a", config.RolePrimary), ra.deps(clock, ps))
+	b := newEngine(t, engCfg("observer-b", config.RoleBackup), rb.deps(clock, ps))
+	run(clock, 0, 3, nil, a, b)
+	ps.setFail("home", true)
+	run(clock, 3, 8, nil, a, b) // first failure at minute 3: down at 5, still held
+	if len(ra.sends()) != 0 {
+		t.Fatalf("paged before the hold: %v", ra.sends())
+	}
+	run(clock, 8, 20, nil, a, b)
+	if s := ra.sends(); len(s) != 1 || !strings.HasPrefix(s[0], "Off-site watch: home down\nSince 12:03 UTC (5 min)\nSeen from observer-a") {
+		t.Fatalf("primary sends: %q", s)
+	}
+	if len(rb.sends()) != 0 || rb.logged("primary answers, not sending: Off-site watch: home down") != 1 {
+		t.Fatalf("backup sent %q, logged %q", rb.sends(), rb.lines)
+	}
+	ps.setFail("home", false)
+	run(clock, 20, 25, nil, a, b)
+	if s := ra.sends(); len(s) != 2 || !strings.HasPrefix(s[1], "Off-site watch: home back up after 17 min") {
+		t.Fatalf("primary recovery: %q", s)
+	}
+	if len(rb.sends()) != 0 || rb.logged("primary answers, not sending: Off-site watch: home back up") != 1 {
+		t.Fatalf("backup recovery: sent %q, logged %q", rb.sends(), rb.lines)
+	}
+}
+
+// TestScenarioPrimaryDown: the primary is down as well as home. The backup
+// pages; the primary comes back mid-episode and the backup still sends the
+// recovery of the episode it opened.
+func TestScenarioPrimaryDown(t *testing.T) {
+	clock := &fakeClock{t: engT0}
+	ps := newProbeSet()
+	rb := &recorder{}
+	b := newEngine(t, engCfg("observer-b", config.RoleBackup), rb.deps(clock, ps))
+	run(clock, 0, 2, nil, b)
+	ps.setFail("home", true)
+	ps.setFail("primary", true)
+	run(clock, 2, 10, nil, b)
+	if s := rb.sends(); len(s) != 1 || !strings.Contains(s[0], "home down") || !strings.Contains(s[0], coverLine) {
+		t.Fatalf("backup page: %q", s)
+	}
+	ps.setFail("primary", false)
+	run(clock, 10, 12, nil, b)
+	ps.setFail("home", false)
+	run(clock, 12, 14, nil, b)
+	if s := rb.sends(); len(s) != 2 || !strings.HasPrefix(s[1], "Off-site watch: home back up after 10 min") || strings.Contains(s[1], coverLine) {
+		t.Fatalf("backup recovery: %q", s)
+	}
+	if m, ok := findMetric(b.Metrics(), "primary", ""); !ok || m.Value != true {
+		t.Fatalf("primary item: %+v", m)
+	}
+}
+
+// TestScenarioOwnLinkLoss: the observer's own link fails, so every probe
+// fails, controls included. It abstains: no page, one late report after.
+func TestScenarioOwnLinkLoss(t *testing.T) {
+	clock := &fakeClock{t: engT0}
+	ps := newProbeSet()
+	ra := &recorder{}
+	a := newEngine(t, engCfg("observer-a", config.RolePrimary), ra.deps(clock, ps))
+	all := []string{"ctl", "home", "tunnel", "panopticon"}
+	run(clock, 0, 2, nil, a)
+	for _, n := range all {
+		ps.setFail(n, true)
+	}
+	run(clock, 2, 20, nil, a)
+	if len(ra.sends()) != 0 {
+		t.Fatalf("sent while cut off: %q", ra.sends())
+	}
+	if m, ok := findMetric(a.Metrics(), "home", "verdict"); !ok || m.Value != string(VerdictCutOff) {
+		t.Fatalf("verdict: %+v", m)
+	}
+	for _, n := range all {
+		ps.setFail(n, false)
+	}
+	run(clock, 20, 25, nil, a)
+	if s := ra.sends(); len(s) != 1 || !strings.HasPrefix(s[0], "Off-site watch: observer-a was cut off from 12:02 UTC to 12:20 UTC") {
+		t.Fatalf("late report: %q", s)
+	}
+}
+
+// TestScenarioPanopticonDownHomeUp: Panopticon fails with home and the
+// tunnel up; it is an always target, so the primary pages.
+func TestScenarioPanopticonDownHomeUp(t *testing.T) {
+	clock := &fakeClock{t: engT0}
+	ps := newProbeSet()
+	ra := &recorder{}
+	a := newEngine(t, engCfg("observer-a", config.RolePrimary), ra.deps(clock, ps))
+	run(clock, 0, 2, nil, a)
+	ps.setFail("panopticon", true)
+	run(clock, 2, 10, nil, a)
+	if s := ra.sends(); len(s) != 1 || !strings.HasPrefix(s[0], "Off-site watch: panopticon down, tunnel up") {
+		t.Fatalf("sends: %q", s)
+	}
+}
+
+// TestScenarioTunnelDownPanopticonGated: the tunnel is down, a fallback
+// target. Panopticon behind it turns unknown, so it no longer suppresses
+// fallback messages, and the tunnel pages.
+func TestScenarioTunnelDownPanopticonGated(t *testing.T) {
+	clock := &fakeClock{t: engT0}
+	ps := newProbeSet()
+	ra := &recorder{}
+	a := newEngine(t, engCfg("observer-a", config.RolePrimary), ra.deps(clock, ps))
+	run(clock, 0, 2, nil, a)
+	ps.setFail("tunnel", true)
+	run(clock, 2, 10, nil, a)
+	if s := ra.sends(); len(s) != 1 || !strings.HasPrefix(s[0], "Off-site watch: tunnel down, home up") {
+		t.Fatalf("sends: %q", s)
+	}
+}
+
+func TestEngineDryRunLogsOnce(t *testing.T) {
 	clock := &fakeClock{t: engT0}
 	ps := newProbeSet()
 	ps.setFail("home", true)
-	cfg := engCfg("observer-a", config.PeerObserver{Name: "observer-b"})
+	ra := &recorder{}
+	cfg := engCfg("observer-a", config.RolePrimary)
 	cfg.DryRun = true
-	var mu sync.Mutex
-	var lines []string
-	sends := 0
-	e, err := New(cfg, "node1", t.TempDir(), Deps{Now: clock.now, Probe: ps.factory,
-		Send: func(context.Context, string) error { mu.Lock(); sends++; mu.Unlock(); return nil },
-		Logf: func(f string, a ...any) { mu.Lock(); lines = append(lines, fmt.Sprintf(f, a...)); mu.Unlock() }})
-	if err != nil {
-		t.Fatalf("New: %v", err)
+	a := newEngine(t, cfg, ra.deps(clock, ps))
+	run(clock, 0, 10, nil, a)
+	ps.setFail("home", false)
+	run(clock, 10, 15, nil, a)
+	if len(ra.sends()) != 0 {
+		t.Fatalf("sent in dry run: %q", ra.sends())
 	}
-	pageTicks(e, clock, 0, 6)
-	mu.Lock()
-	defer mu.Unlock()
-	if sends != 0 {
-		t.Fatalf("Send called %d times in dry run", sends)
+	if ra.logged("dry run: Off-site watch: home down") != 1 || ra.logged("dry run: Off-site watch: home back up") != 1 {
+		t.Fatalf("log: %q", ra.lines)
 	}
-	dry := 0
-	for _, l := range lines {
-		if strings.HasPrefix(l, "dry run: Off-site watch:") {
-			dry++
-		}
-	}
-	if dry != 1 {
-		t.Fatalf("dry run lines: %d, log %q", dry, lines)
-	}
-	// Recorded locally, so it never logs twice, but never published.
-	if v := e.View(); len(v.Sent) != 0 {
-		t.Fatalf("own view publishes a dry-run record: %+v", v.Sent)
-	}
-	l, err := OpenLedger(filepath.Join(e.stateDir, "peer-ledger.json"))
-	if err != nil || len(l.Records) != 1 || !l.Records[0].DryRun {
-		t.Fatalf("ledger after dry run: %+v, %v", l.Records, err)
+	if v := a.View(); len(v.Sent) != 2 || !v.Sent[0].DryRun {
+		t.Fatalf("records: %+v", v.Sent)
 	}
 }
 
-// guarded runs f and reports whether it returned within two seconds; a panic
-// in f counts as returned.
+func TestEngineSendFailureRetriesNextTick(t *testing.T) {
+	clock := &fakeClock{t: engT0}
+	ps := newProbeSet()
+	ps.setFail("home", true)
+	dir := t.TempDir()
+	ra := &recorder{fail: 1}
+	a, err := New(engCfg("observer-a", config.RolePrimary), "node1", dir, ra.deps(clock, ps))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(clock, 0, 6, nil, a) // page due at minute 5, the send fails
+	if len(ra.sends()) != 0 || ra.logged("peer: send home-") != 1 {
+		t.Fatalf("after the failed send: %q %q", ra.sends(), ra.lines)
+	}
+	l, err := OpenLedger(filepath.Join(dir, "peer-ledger.json"))
+	if err != nil || len(l.Records) != 0 {
+		t.Fatalf("ledger after failed send: %+v, %v", l.Records, err)
+	}
+	run(clock, 6, 9, nil, a)
+	if len(ra.sends()) != 1 {
+		t.Fatalf("after retry: %q", ra.sends())
+	}
+	l, err = OpenLedger(filepath.Join(dir, "peer-ledger.json"))
+	if err != nil || len(l.Records) != 1 || l.Records[0].Target != "home" || l.Records[0].Severity != SeverityPage {
+		t.Fatalf("ledger after retry: %+v, %v", l.Records, err)
+	}
+}
+
+func TestEngineRestartMidEventDoesNotResend(t *testing.T) {
+	clock := &fakeClock{t: engT0}
+	ps := newProbeSet()
+	ps.setFail("home", true)
+	dir := t.TempDir()
+	ra := &recorder{}
+	a, err := New(engCfg("observer-a", config.RolePrimary), "node1", dir, ra.deps(clock, ps))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(clock, 0, 8, nil, a)
+	a, err = New(engCfg("observer-a", config.RolePrimary), "node1", dir, ra.deps(clock, ps))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(clock, 8, 20, nil, a)
+	if s := ra.sends(); len(s) != 1 {
+		t.Fatalf("sends across a restart: %q", s)
+	}
+}
+
 func guarded(f func()) bool {
 	done := make(chan struct{})
 	go func() {
@@ -235,54 +471,13 @@ func guarded(f func()) bool {
 	}
 }
 
-func TestEngineSurvivesPanicInLockedSection(t *testing.T) {
-	ps := newProbeSet()
-	var mu sync.Mutex
-	panicked := false
-	logf := func(f string, a ...any) {
-		mu.Lock()
-		first := !panicked && strings.HasPrefix(f, "peer: swap with")
-		if first {
-			panicked = true
-		}
-		mu.Unlock()
-		if first {
-			panic("log sink broke") // inside the locked swap section
-		}
-	}
-	e, err := New(engCfg("observer-b", config.PeerObserver{Name: "observer-a", URL: "http://192.0.2.10:7700"}), "node1", t.TempDir(),
-		Deps{Probe: ps.factory, Logf: logf, Send: func(context.Context, string) error { return nil },
-			Swap: func(context.Context, string, View) (View, error) { return View{}, errors.New("swap: no route") }})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	if !guarded(func() { e.Tick(context.Background()) }) {
-		t.Fatal("first Tick hung")
-	}
-	if !panicked {
-		t.Fatal("hook did not panic")
-	}
-	if !guarded(func() { e.Tick(context.Background()) }) {
-		t.Fatal("Tick hangs after a panic")
-	}
-	if !guarded(func() { e.Accept(View{V: 1, Observer: "observer-a", At: time.Now()}, time.Now()) }) {
-		t.Fatal("Accept hangs after a panic")
-	}
-	if !guarded(func() { _, _ = e.Collector().Collect(context.Background()) }) {
-		t.Fatal("Collect hangs after a panic")
-	}
-	if !guarded(func() { _ = e.View() }) {
-		t.Fatal("View hangs after a panic")
-	}
-}
-
 func TestEngineSurvivesSendPanic(t *testing.T) {
 	clock := &fakeClock{t: engT0}
 	ps := newProbeSet()
 	ps.setFail("home", true)
 	var mu sync.Mutex
 	calls := 0
-	e, err := New(engCfg("observer-a", config.PeerObserver{Name: "observer-b"}), "node1", t.TempDir(), Deps{Now: clock.now, Probe: ps.factory,
+	a := newEngine(t, engCfg("observer-a", config.RolePrimary), Deps{Now: clock.now, Probe: ps.factory,
 		Send: func(context.Context, string) error {
 			mu.Lock()
 			calls++
@@ -293,13 +488,9 @@ func TestEngineSurvivesSendPanic(t *testing.T) {
 			}
 			return nil
 		}, Logf: t.Logf})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	for m := 0; m < 5; m++ {
-		now := engT0.Add(time.Duration(m) * time.Minute)
-		clock.set(now)
-		if !guarded(func() { e.Accept(remoteDown(now), now); e.Tick(context.Background()) }) {
+	for m := 0; m < 8; m++ {
+		clock.set(engT0.Add(time.Duration(m) * time.Minute))
+		if !guarded(func() { a.Tick(context.Background()) }) {
 			t.Fatalf("minute %d hung", m)
 		}
 	}
@@ -308,158 +499,41 @@ func TestEngineSurvivesSendPanic(t *testing.T) {
 	if calls != 2 {
 		t.Fatalf("send calls %d, want the panicking one and one retry", calls)
 	}
-	if v := e.View(); len(v.Sent) != 1 {
+	if v := a.View(); len(v.Sent) != 1 {
 		t.Fatalf("records after retry: %+v", v.Sent)
+	}
+	if !guarded(func() { _, _ = a.Collector().Collect(context.Background()) }) {
+		t.Fatal("Collect hangs after a panic")
 	}
 }
 
-func TestEngineRecoversProbeAndSwapPanics(t *testing.T) {
+func TestRunProbesRecoversPanic(t *testing.T) {
 	res := RunProbes(context.Background(), []Probe{&fnProbe{name: "p", fn: func(context.Context, string) error { panic("probe broke") }}})
 	if len(res) != 1 || res[0].OK || !strings.Contains(res[0].Err, "panic") {
 		t.Fatalf("panicking probe: %+v", res)
-	}
-	ps := newProbeSet()
-	var mu sync.Mutex
-	var lines []string
-	e, err := New(engCfg("observer-b", config.PeerObserver{Name: "observer-a", URL: "http://192.0.2.10:7700"}), "node1", t.TempDir(),
-		Deps{Probe: ps.factory, Send: func(context.Context, string) error { return nil },
-			Logf: func(f string, a ...any) { mu.Lock(); lines = append(lines, fmt.Sprintf(f, a...)); mu.Unlock() },
-			Swap: func(context.Context, string, View) (View, error) { panic("swap broke") }})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	e.Tick(context.Background()) // must not panic
-	mu.Lock()
-	defer mu.Unlock()
-	if len(lines) != 1 || !strings.Contains(lines[0], "panic") {
-		t.Fatalf("log: %q", lines)
-	}
-}
-
-// A valid reply counts as reached even when its view is not newer than the one
-// held (peers on different intervals, a clock stepped back); only a newer view
-// replaces the held one.
-func TestSwapReplyNotNewerStillReached(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		at   time.Time
-	}{{"unchanged", engT0}, {"older", engT0.Add(-time.Minute)}} {
-		t.Run(c.name, func(t *testing.T) {
-			clock := &fakeClock{t: engT0}
-			ps := newProbeSet()
-			first := View{V: 1, Observer: "observer-a", At: engT0, Controls: true,
-				Targets: map[string]TargetStatus{"home": {State: StateDown, Since: engT0}}}
-			later := View{V: 1, Observer: "observer-a", At: c.at, Controls: true,
-				Targets: map[string]TargetStatus{"home": {State: StateUp, Since: engT0}}}
-			calls := 0
-			e, err := New(engCfg("observer-b", config.PeerObserver{Name: "observer-a", URL: "http://192.0.2.10:7700"}), "node1", t.TempDir(),
-				Deps{Now: clock.now, Probe: ps.factory, Send: func(context.Context, string) error { return nil }, Logf: t.Logf,
-					Swap: func(context.Context, string, View) (View, error) {
-						calls++
-						if calls == 1 {
-							return first, nil
-						}
-						return later, nil
-					}})
-			if err != nil {
-				t.Fatalf("New: %v", err)
-			}
-			for m := 0; m <= 3; m++ {
-				clock.set(engT0.Add(time.Duration(m) * time.Minute))
-				e.Tick(context.Background())
-				if m == 1 {
-					if v, _ := findMetric(e.Metrics(), "home", "verdict"); v.Value != string(VerdictPath) {
-						t.Fatalf("held view replaced by a reply that is not newer: verdict %+v", v)
-					}
-				}
-			}
-			if m, ok := findMetric(e.Metrics(), "observer-a", "reachable"); !ok || m.Value != true {
-				t.Fatalf("observer-a after valid replies: %+v (found %v)", m, ok)
-			}
-		})
 	}
 }
 
 func TestEngineViewIsACopy(t *testing.T) {
 	ps := newProbeSet()
-	e, err := New(engCfg("observer-a", config.PeerObserver{Name: "observer-b"}), "node1", t.TempDir(),
-		Deps{Probe: ps.factory, Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+	r := &recorder{}
+	e := newEngine(t, engCfg("observer-b", config.RoleBackup), r.deps(&fakeClock{t: engT0}, ps))
 	e.Tick(context.Background())
 	v := e.View()
-	if v.Observer != "observer-a" || !v.Controls || v.Targets["home"].State != StateUp {
-		t.Fatalf("view: %+v", v)
-	}
 	v.Targets["home"] = TargetStatus{State: StateDown}
-	if e.View().Targets["home"].State != StateUp {
-		t.Fatal("View shares its Targets map with the engine")
-	}
-}
-
-func TestEngineSendFailureRetriesNextTick(t *testing.T) {
-	clock := &fakeClock{t: engT0}
-	ps := newProbeSet()
-	ps.setFail("home", true)
-	dir := t.TempDir()
-	var mu sync.Mutex
-	calls, ok := 0, 0
-	e, err := New(engCfg("observer-a", config.PeerObserver{Name: "observer-b"}), "node1", dir, Deps{Now: clock.now, Probe: ps.factory,
-		Send: func(context.Context, string) error {
-			mu.Lock()
-			defer mu.Unlock()
-			calls++
-			if calls == 1 {
-				return errors.New("telegram: HTTP 502")
-			}
-			ok++
-			return nil
-		}, Logf: t.Logf})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	pageTicks(e, clock, 0, 3) // page due at minute 2, send fails
-	mu.Lock()
-	if calls != 1 || ok != 0 {
-		t.Fatalf("after first page tick: calls %d ok %d", calls, ok)
-	}
-	mu.Unlock()
-	l, err := OpenLedger(filepath.Join(dir, "peer-ledger.json"))
-	if err != nil || len(l.Records) != 0 {
-		t.Fatalf("ledger after failed send: %+v, %v", l.Records, err)
-	}
-	pageTicks(e, clock, 3, 6)
-	mu.Lock()
-	if calls != 2 || ok != 1 {
-		t.Fatalf("after retry: calls %d ok %d", calls, ok)
-	}
-	mu.Unlock()
-	l, err = OpenLedger(filepath.Join(dir, "peer-ledger.json"))
-	if err != nil || len(l.Records) != 1 || l.Records[0].Target != "home" || l.Records[0].Severity != SeverityPage {
-		t.Fatalf("ledger after retry: %+v, %v", l.Records, err)
+	*v.Primary = false
+	w := e.View()
+	if w.Targets["home"].State != StateUp || !*w.Primary {
+		t.Fatalf("View shares state: %+v", w)
 	}
 }
 
 func TestTickBoundedWithBlackholedProbes(t *testing.T) {
 	ps := newProbeSet()
 	ps.block = make(chan struct{}) // never closed: probes block until ctx ends
-	cfg := engCfg("observer-b", config.PeerObserver{Name: "observer-a", URL: "http://192.0.2.10:7700"})
-	cfg.Controls = []config.PeerProbe{tcpCfg("ctl1", "192.0.2.1:443"), tcpCfg("ctl2", "192.0.2.2:443")}
-	cfg.Targets[0].Probes = append(cfg.Targets[0].Probes, tcpCfg("home2", "198.51.100.3:443"))
-	n := len(cfg.Controls)
-	for _, tg := range cfg.Targets {
-		n += len(tg.Probes)
-	}
-	if n != 6 {
-		t.Fatalf("want six probes, have %d", n)
-	}
-	e, err := New(cfg, "node1", t.TempDir(), Deps{Probe: ps.factory,
-		Swap: func(context.Context, string, View) (View, error) { return View{}, errors.New("swap: no route") },
-		Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+	cfg := engCfg("observer-b", config.RoleBackup)
+	cfg.Controls = append(cfg.Controls, tcpCfg("ctl2", "192.0.2.2:443"))
+	e := newEngine(t, cfg, Deps{Probe: ps.factory, Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
 	start := time.Now()
 	e.Tick(context.Background())
 	if d := time.Since(start); d >= 7*time.Second {
@@ -472,11 +546,8 @@ func TestTickBoundedWithBlackholedProbes(t *testing.T) {
 
 func TestCollectDoesNotBlock(t *testing.T) {
 	ps := newProbeSet()
-	e, err := New(engCfg("observer-a", config.PeerObserver{Name: "observer-b"}), "node1", t.TempDir(),
+	e := newEngine(t, engCfg("observer-a", config.RolePrimary),
 		Deps{Probe: ps.factory, Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
 	e.Tick(context.Background())
 	first := e.Metrics()
 	if len(first) == 0 {
@@ -500,148 +571,4 @@ func TestCollectDoesNotBlock(t *testing.T) {
 	}
 	close(release)
 	<-done
-}
-
-func TestSkewedViewStillFresh(t *testing.T) {
-	clock := &fakeClock{t: engT0}
-	ps := newProbeSet()
-	cfg := engCfg("observer-a", config.PeerObserver{Name: "observer-b"})
-	cfg.Interval = 15 * time.Second // stale after 45s, less than the 90s skew
-	e, err := New(cfg, "node1", t.TempDir(), Deps{Now: clock.now, Probe: ps.factory,
-		Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	e.Accept(remoteDown(engT0.Add(-90*time.Second)), engT0)
-	e.Tick(context.Background())
-	if m, ok := findMetric(e.Metrics(), "home", "verdict"); !ok || m.Value != string(VerdictPath) {
-		t.Fatalf("home verdict with a skewed but fresh view: %+v", m)
-	}
-}
-
-func TestAcceptNotNewerStillReached(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		back time.Duration
-	}{{"unchanged", 0}, {"older", time.Minute}} {
-		t.Run(c.name, func(t *testing.T) {
-			clock := &fakeClock{t: engT0}
-			ps := newProbeSet()
-			e, err := New(engCfg("observer-a", config.PeerObserver{Name: "observer-b"}), "node1", t.TempDir(),
-				Deps{Now: clock.now, Probe: ps.factory, Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
-			if err != nil {
-				t.Fatalf("New: %v", err)
-			}
-			held := remoteDown(engT0)
-			e.Accept(held, engT0)
-			e.Tick(context.Background())
-			for m := 1; m <= 3; m++ {
-				now := engT0.Add(time.Duration(m) * time.Minute)
-				clock.set(now)
-				stale := held
-				stale.At = engT0.Add(-c.back)
-				stale.Targets = map[string]TargetStatus{"home": {State: StateUp, Since: engT0}}
-				if reply := e.Accept(stale, now); reply.Observer != "observer-a" {
-					t.Fatalf("reply: %+v", reply)
-				}
-				e.Tick(context.Background())
-				if m == 1 {
-					if v, _ := findMetric(e.Metrics(), "home", "verdict"); v.Value != string(VerdictPath) {
-						t.Fatalf("held view replaced by a view that is not newer: verdict %+v", v)
-					}
-				}
-			}
-			if m, ok := findMetric(e.Metrics(), "observer-b", "reachable"); !ok || m.Value != true {
-				t.Fatalf("observer-b after valid requests: %+v (found %v)", m, ok)
-			}
-		})
-	}
-}
-
-func TestSwapRejectsWrongObserver(t *testing.T) {
-	clock := &fakeClock{t: engT0}
-	ps := newProbeSet()
-	for _, name := range []string{"observer-c", "observer-b"} { // another name, then our own
-		e, err := New(engCfg("observer-b", config.PeerObserver{Name: "observer-a", URL: "http://192.0.2.10:7700"}), "node1", t.TempDir(),
-			Deps{Now: clock.now, Probe: ps.factory, Send: func(context.Context, string) error { return nil }, Logf: t.Logf,
-				Swap: func(context.Context, string, View) (View, error) {
-					v := remoteDown(clock.now())
-					v.Observer = name
-					return v, nil
-				}})
-		if err != nil {
-			t.Fatalf("New: %v", err)
-		}
-		e.Tick(context.Background())
-		if m, _ := findMetric(e.Metrics(), "home", "verdict"); m.Value != string(VerdictUp) {
-			t.Fatalf("reply from %q counted: home verdict %+v", name, m)
-		}
-	}
-}
-
-func TestAcceptEqualAtRefreshesReceipt(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		back time.Duration
-		want VerdictKind
-	}{{"equal refreshes", 0, VerdictPath}, {"older does not", time.Second, VerdictUp}} {
-		t.Run(c.name, func(t *testing.T) {
-			clock := &fakeClock{t: engT0}
-			ps := newProbeSet()
-			cfg := engCfg("observer-a", config.PeerObserver{Name: "observer-b"})
-			cfg.Interval = 15 * time.Second // stale after 45s
-			e, err := New(cfg, "node1", t.TempDir(), Deps{Now: clock.now, Probe: ps.factory,
-				Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
-			if err != nil {
-				t.Fatalf("New: %v", err)
-			}
-			e.Accept(remoteDown(engT0), engT0)
-			later := engT0.Add(50 * time.Second)
-			clock.set(later)
-			e.Accept(remoteDown(engT0.Add(-c.back)), later)
-			e.Tick(context.Background())
-			if m, _ := findMetric(e.Metrics(), "home", "verdict"); m.Value != string(c.want) {
-				t.Fatalf("home verdict %+v, want %s", m, c.want)
-			}
-		})
-	}
-}
-
-func TestAcceptEqualAtRefreshCapped(t *testing.T) {
-	// interval 15s: stale after 45s; an unchanged view refreshes its receipt
-	// for at most 3*15s + 5m = 5m45s after it first arrived.
-	clock := &fakeClock{t: engT0}
-	ps := newProbeSet()
-	cfg := engCfg("observer-a", config.PeerObserver{Name: "observer-b"})
-	cfg.Interval = 15 * time.Second
-	e, err := New(cfg, "node1", t.TempDir(), Deps{Now: clock.now, Probe: ps.factory,
-		Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	e.Accept(remoteDown(engT0), engT0)
-	for _, c := range []struct {
-		at   time.Duration
-		want VerdictKind
-	}{
-		{5 * time.Minute, VerdictPath},                // inside the cap: refreshed
-		{5*time.Minute + 45*time.Second, VerdictPath}, // at the cap: refreshed
-		{7 * time.Minute, VerdictUp},                  // past the cap: not refreshed, the view is stale
-	} {
-		now := engT0.Add(c.at)
-		clock.set(now)
-		e.Accept(remoteDown(engT0), now)
-		e.Tick(context.Background())
-		if m, _ := findMetric(e.Metrics(), "home", "verdict"); m.Value != string(c.want) {
-			t.Fatalf("at +%v: home verdict %+v, want %s", c.at, m, c.want)
-		}
-	}
-	// A newer view is taken again and starts a new cap.
-	now := engT0.Add(8 * time.Minute)
-	clock.set(now)
-	e.Accept(remoteDown(now), now)
-	e.Tick(context.Background())
-	if m, _ := findMetric(e.Metrics(), "home", "verdict"); m.Value != string(VerdictPath) {
-		t.Fatalf("newer view: home verdict %+v", m)
-	}
 }

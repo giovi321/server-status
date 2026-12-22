@@ -27,7 +27,7 @@ One subcommand follows the flags:
 | `smart-tests run [--disk sda]... [--short]` | Send `smart-test-run` to the running agent over MQTT. `--disk` is repeatable; `--short` runs a short test instead of the configured type. Refuses when `smart_tests` is not enabled |
 | `smart-tests abort` | Send `smart-test-abort` to the running agent |
 | `storage` | Print the storage topology (disks, arrays, ZFS, mounts) as JSON and exit. Needs `lsblk`, not the `panopticon` section, and never publishes. See [Panopticon integration](../../integrations/panopticon/#the-storage-command) |
-| `peers status` | Run one peer cycle without sending any message and without contacting peers, and print this host's own view as indented JSON. A note on stderr says peer reachability is not checked. Fails with `peers not enabled` when `peers.enabled` is off. See [Peer watch](../../integrations/peer-watch/#commands) |
+| `peers status` | Run one peer cycle in dry run with a throwaway ledger, without sending any message, and print this host's own view as indented JSON (on a backup, with `primary_up`). Fails with `peers not enabled` when `peers.enabled` is off. See [Peer watch](../../integrations/peer-watch/#commands) |
 | `peers test-message` | Send `Off-site watch: test from <name>` through Telegram, even with `dry_run`, and print `sent` or the error. Needs the Telegram settings |
 
 `smart-tests run` and `abort` publish non-retained to `<base>/<node>/cmd/<command>` on every MQTT sink, on their own connection (client id `server-status-<node>-cli`), like `maintenance`. They do not wait for the answer, which arrives on `.../cmd/<command>/result`.

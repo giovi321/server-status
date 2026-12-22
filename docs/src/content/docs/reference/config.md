@@ -23,7 +23,7 @@ The config is a single YAML file passed with `-c`. Any `${VAR}` is expanded from
 | `smart_tests` | object | off | Scheduled SMART self-tests (see below) |
 | `kernel_log` | object | on, window `1h` | ATA link errors from the kernel log (see below) |
 | `systemd` | object | no exclusions | Failed-unit count exclusions (see below) |
-| `peers` | object | off | Peer watch: off-site observers that agree before alerting and send Telegram messages directly. See [Peers](#peers) and [Peer watch](../../integrations/peer-watch/) |
+| `peers` | object | off | Peer watch: off-site observers that send Telegram messages directly, a primary and a backup that speaks only when the primary does not answer. See [Peers](#peers) and [Peer watch](../../integrations/peer-watch/) |
 | `panopticon` | object | off | Opt-in agent contract for the Panopticon monitoring core: `enabled`, `kind`, `address`, `tags`, `doc`, `container_labels`. See [Panopticon integration](../../integrations/panopticon/) |
 
 ## Sinks
@@ -184,70 +184,56 @@ The setting is published in the `config` topic as `systemd`.
 
 ## Peers
 
-Peer watch: hosts that watch a site and each other from outside, agree before alerting, and send Telegram messages directly. Off unless `peers.enabled` is `true`; the other keys are validated only when it is. Concepts, the agreement table and setup are on [Peer watch](../../integrations/peer-watch/).
+Peer watch: hosts outside a site that probe it and send Telegram messages directly. Observers do not talk to each other: the primary sends, and a backup sends only while its primary probes all fail. Off unless `peers.enabled` is `true`; the other keys are validated only when it is. Unknown keys are refused either way, and the keys of an earlier design (`listen`, `secret`, `previous_secret`, `rank`, `observers`) get an error that names their replacement. Concepts and setup are on [Peer watch](../../integrations/peer-watch/).
 
 ```yaml
 peers:
   enabled: true
   observer: true
-  name: observer-a
-  rank: [observer-a, observer-b]
-  listen: 198.51.100.1:9480
-  secret: ${PEER_SECRET}
+  name: observer-b
+  role: backup
+  primary_probe: {type: tcp, address: "203.0.113.10:443"}
   telegram:
     token: ${PEER_TELEGRAM_TOKEN}
     chat_id: ${PEER_TELEGRAM_CHAT}
   controls:
     - {type: tcp, address: "192.0.2.53:443"}
-  observers:
-    - name: observer-b
   targets:
     - name: home
       alert: always
       probes:
-        - {type: tcp, address: "203.0.113.10:443"}
+        - {type: tcp, address: "198.51.100.10:443"}
 ```
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | bool | `false` | Switches peer watch on |
-| `observer` | bool | `false` | This host is an observer: it votes and sends messages. Without it the host only probes and publishes metrics |
-| `name` | string | `node` | This host's name in views and messages. Defaults to the top-level `node`; set one of the two, or the config is refused. Must not contain `/`, `+`, `#` or whitespace |
-| `interval` | duration | `60s` | Probe and exchange cycle. Between `15s` and `5m`. Use the same value on every observer |
+| `observer` | bool | `false` | This host is an observer: it judges its targets and sends messages. Without it the host only probes and publishes metrics |
+| `name` | string | `node` | This host's name in messages. Defaults to the top-level `node`; set one of the two, or the config is refused. Must not contain `/`, `+`, `#` or whitespace |
+| `interval` | duration | `60s` | Probe cycle. Between `15s` and `5m` |
 | `dry_run` | bool | `false` | Log the messages instead of sending them |
-| `rank` | list | (none) | Observer names in sending order, the same on every observer. An observer must list its own name, every name must match this observer or a configured observer exactly, case included, and none may repeat (ignoring case) |
-| `listen` | string | (none) | `ip:port` of the view listener. A specific IP address, no wildcard and no host name. Empty: this host does not listen |
-| `secret` | string | (none) | Mesh signing key, at least 32 bytes. Required for an observer. Use `${VAR}` |
-| `previous_secret` | string | (none) | Old key, accepted for verification only, during rotation. At least 32 bytes when set |
+| `role` | string | (none) | Observers only, and required there: `primary` or `backup` |
+| `primary_probe` | probe or list of probes | (none) | A backup only, and required there: probes of the primary. The primary counts as down when all of them fail |
 | `resolvers` | list | system | DNS servers as `ip:port` (specific IP, no wildcard) used by probes and the Telegram client |
-| `panopticon_target` | string | (none) | Name of a target. While it is up, `fallback` targets and all path notices are held back. Must name a configured target |
+| `panopticon_target` | string | (none) | Name of a target. While it is up, `fallback` targets are held back. Must name a configured target |
 | `controls` | list of probes | (none) | Probes to places that always answer. An observer needs at least one |
-| `observers` | list | (none) | The other observers (below) |
 | `targets` | list | (none) | What to judge (below) |
 | `telegram` | object | (none) | The bot (below). An observer that is not in `dry_run` needs `token` and `chat_id` |
 
-An observer with `peers.secret` missing, no `controls`, or no Telegram settings outside `dry_run` fails to start with a config error.
-
-### Peers observers
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `name` | string | (required) | The other observer's name. No `/`, `+`, `#` or whitespace. Unique among observers, ignoring case, and different from this host's name. `controls` is reserved |
-| `url` | string | (none) | `http://` or `https://` URL of its listener. Set: this host dials it once per cycle. Empty: it dials this host |
-| `probe` | probe | (none) | Only on a host that is not an observer: a probe that tells whether the observer is reachable |
+An observer with no `role`, a backup with no `primary_probe`, an observer with no `controls`, or one with no Telegram settings outside `dry_run` fails to start with a config error.
 
 ### Peers targets
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `name` | string | (required) | Lower case letters, digits and `-`, starting with a letter or digit. Unique among targets and observers. `controls` is reserved |
+| `name` | string | (required) | Lower case letters, digits and `-`, starting with a letter or digit. Unique among targets. `controls` and `primary` are reserved |
 | `after` | list | (none) | Targets that must be up for this one to be judged. Each must be listed earlier in `targets` |
 | `alert` | string | `fallback` | `always` or `fallback` |
 | `probes` | list | (required) | At least one probe. The target is down when all fail |
 
 ### Peers probes
 
-Used in `controls`, `targets[].probes` and `observers[].probe`.
+Used in `controls`, `primary_probe` and `targets[].probes`.
 
 | Field | Type | Default | Applies to | Description |
 |-------|------|---------|-----------|-------------|

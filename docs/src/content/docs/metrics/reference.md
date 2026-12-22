@@ -233,16 +233,17 @@ One host-level metric counts the monitored configs:
 
 ## Peer watch
 
-Published by hosts with `peers.enabled`. Component `peer`, named Peer watch, so the metrics form one sub-device. The first part of a key is a target name from `peers.targets` or an observer name, so a topic reads `<base>/<node>/peer/home/reachable`.
+Published by hosts with `peers.enabled`. Component `peer`, named Peer watch, so the metrics form one sub-device. The first part of a key is a target name from `peers.targets`, so a topic reads `<base>/<node>/peer/home/reachable`.
 
 | key | name | unit | kind | category | notes |
 |-----|------|------|------|----------|-------|
-| `<target or observer>/reachable` | `<name> reachable` | | binary_sensor | primary | `ON` when this host reaches the target, `OFF` after 3 consecutive failed cycles. Not published while the state is unknown |
-| `<target or observer>/since` | `<name> since` | | text | diagnostic | RFC 3339 UTC time the current state began. Empty while unknown |
-| `<target or observer>/verdict` | `<name> verdict` | | text | diagnostic | Published only on observers: the agreed verdict for this target or observer, one of `up`, `down`, `down_single`, `path`, `cut_off`, `unknown` |
+| `<target>/reachable` | `<name> reachable` | | binary_sensor | primary | `ON` when this host reaches the target, `OFF` after 3 consecutive failed cycles. Not published while the state is unknown |
+| `<target>/since` | `<name> since` | | text | diagnostic | RFC 3339 UTC time the current state began. Empty while unknown |
+| `<target>/verdict` | `<name> verdict` | | text | diagnostic | Published only on observers: this observer's verdict, one of `up`, `down`, `cut_off`, `unknown` |
 | `controls` | Controls reachable | | binary_sensor | diagnostic | `ON` when at least one control probe answers, and always `ON` on a host with no controls. `OFF` means this observer abstains |
+| `primary` | Primary observer reachable | | binary_sensor | diagnostic | Published only on a backup observer: `ON` when at least one `primary_probe` answered in the last cycle. While `ON` the backup sends nothing |
 
-The values are this host's own view. The agreed verdict across observers is in the messages and in `verdict`.
+The values are this host's own view: observers do not exchange views.
 
 ## Agent
 

@@ -120,13 +120,6 @@ type PublishedPeerProbe struct {
 	MaxAge    string `json:"max_age,omitempty"`
 }
 
-// PublishedPeerObserver mirrors config.PeerObserver.
-type PublishedPeerObserver struct {
-	Name  string              `json:"name"`
-	URL   string              `json:"url,omitempty"`
-	Probe *PublishedPeerProbe `json:"probe,omitempty"`
-}
-
 // PublishedPeerTarget mirrors config.PeerTarget.
 type PublishedPeerTarget struct {
 	Name   string               `json:"name"`
@@ -142,22 +135,21 @@ type PublishedTelegram struct {
 	APIURL     string `json:"api_url,omitempty"`
 }
 
-// PublishedPeers mirrors config.PeersConfig without the mesh secrets and the
-// Telegram token and chat id.
+// PublishedPeers mirrors config.PeersConfig without the Telegram token and
+// chat id.
 type PublishedPeers struct {
-	Enabled          bool                    `json:"enabled"`
-	Observer         bool                    `json:"observer"`
-	Name             string                  `json:"name,omitempty"`
-	Interval         string                  `json:"interval"`
-	DryRun           bool                    `json:"dry_run"`
-	Rank             []string                `json:"rank,omitempty"`
-	Listen           string                  `json:"listen,omitempty"`
-	Resolvers        []string                `json:"resolvers,omitempty"`
-	PanopticonTarget string                  `json:"panopticon_target,omitempty"`
-	Controls         []PublishedPeerProbe    `json:"controls"`
-	Observers        []PublishedPeerObserver `json:"observers"`
-	Targets          []PublishedPeerTarget   `json:"targets"`
-	Telegram         PublishedTelegram       `json:"telegram"`
+	Enabled          bool                  `json:"enabled"`
+	Observer         bool                  `json:"observer"`
+	Name             string                `json:"name,omitempty"`
+	Interval         string                `json:"interval"`
+	DryRun           bool                  `json:"dry_run"`
+	Role             string                `json:"role,omitempty"`
+	PrimaryProbes    []PublishedPeerProbe  `json:"primary_probe"`
+	Resolvers        []string              `json:"resolvers,omitempty"`
+	PanopticonTarget string                `json:"panopticon_target,omitempty"`
+	Controls         []PublishedPeerProbe  `json:"controls"`
+	Targets          []PublishedPeerTarget `json:"targets"`
+	Telegram         PublishedTelegram     `json:"telegram"`
 }
 
 func publishPeerProbe(p config.PeerProbe) PublishedPeerProbe {
@@ -172,10 +164,10 @@ func publishPeerProbe(p config.PeerProbe) PublishedPeerProbe {
 func publishPeers(c config.PeersConfig) PublishedPeers {
 	p := PublishedPeers{
 		Enabled: c.Enabled, Observer: c.Observer, Name: c.Name, Interval: durationText(c.Interval),
-		DryRun: c.DryRun, Rank: c.Rank, Listen: c.Listen, Resolvers: c.Resolvers,
+		DryRun: c.DryRun, Role: c.Role, Resolvers: c.Resolvers,
 		PanopticonTarget: c.PanopticonTarget,
+		PrimaryProbes:    make([]PublishedPeerProbe, 0, len(c.PrimaryProbes)),
 		Controls:         make([]PublishedPeerProbe, 0, len(c.Controls)),
-		Observers:        make([]PublishedPeerObserver, 0, len(c.Observers)),
 		Targets:          make([]PublishedPeerTarget, 0, len(c.Targets)),
 		Telegram: PublishedTelegram{Configured: c.Telegram.Token != "" && c.Telegram.ChatID != "",
 			APIURL: cleanURL(c.Telegram.APIURL)},
@@ -183,13 +175,8 @@ func publishPeers(c config.PeersConfig) PublishedPeers {
 	for _, pr := range c.Controls {
 		p.Controls = append(p.Controls, publishPeerProbe(pr))
 	}
-	for _, o := range c.Observers {
-		po := PublishedPeerObserver{Name: o.Name, URL: cleanURL(o.URL)}
-		if o.Probe != nil {
-			pp := publishPeerProbe(*o.Probe)
-			po.Probe = &pp
-		}
-		p.Observers = append(p.Observers, po)
+	for _, pr := range c.PrimaryProbes {
+		p.PrimaryProbes = append(p.PrimaryProbes, publishPeerProbe(pr))
 	}
 	for _, t := range c.Targets {
 		pt := PublishedPeerTarget{Name: t.Name, After: t.After, Alert: t.Alert,

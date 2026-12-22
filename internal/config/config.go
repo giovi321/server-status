@@ -451,43 +451,40 @@ func (c *Config) applyDefaults() {
 	c.Peers.applyDefaults(c.Node)
 }
 
-// Peer mesh bounds and defaults.
+// Peer watch bounds and defaults.
 const (
 	minPeersInterval = 15 * time.Second
 	maxPeersInterval = 5 * time.Minute
-	minPeersSecret   = 32
 )
 
-// PeersConfig configures the peer mesh: hosts that watch each other and a set
-// of targets from outside, and tell a person when a target is down. Off unless
-// Enabled is true; the other keys are validated only when it is.
+// Observer roles.
+const (
+	RolePrimary = "primary"
+	RoleBackup  = "backup"
+)
+
+// PeersConfig configures the peer watch: hosts outside a site that probe a set
+// of targets and tell a person when one is down. Observers do not talk to each
+// other: each judges the targets from its own probes. The primary sends its
+// messages; a backup sends only while its primary probes all fail. Off unless
+// Enabled is true; the other keys are validated only when it is, but unknown
+// keys are refused either way.
 type PeersConfig struct {
 	Enabled          bool           `yaml:"enabled"`
 	Observer         bool           `yaml:"observer"`
 	Name             string         `yaml:"name"`              // default: Config.Node
 	Interval         time.Duration  `yaml:"interval"`          // default 60s, allowed 15s..5m
 	DryRun           bool           `yaml:"dry_run"`           // log messages instead of sending
-	Rank             []string       `yaml:"rank"`              // observer names in sending order
-	Listen           string         `yaml:"listen"`            // ip:port of the view listener; empty = this host dials
-	Secret           string         `yaml:"secret"`            // mesh HMAC key, from ${VAR}
-	PreviousSecret   string         `yaml:"previous_secret"`   // accepted, never used to sign (rotation)
+	Role             string         `yaml:"role"`              // observers: primary or backup
+	PrimaryProbes    []PeerProbe    `yaml:"primary_probe"`     // backup: the primary is down when all fail; one probe or a list
 	Resolvers        []string       `yaml:"resolvers"`         // ip:port DNS servers for probes and Telegram; empty = system
 	PanopticonTarget string         `yaml:"panopticon_target"` // target whose "up" verdict suppresses fallback messages
 	Controls         []PeerProbe    `yaml:"controls"`
-	Observers        []PeerObserver `yaml:"observers"` // the other observers
 	Targets          []PeerTarget   `yaml:"targets"`
 	Telegram         TelegramConfig `yaml:"telegram"`
 }
 
-// PeerObserver is another observer in the mesh. URL set: this host dials it
-// once per cycle; empty: it dials us. Probe is for non-observer hosts only.
-type PeerObserver struct {
-	Name  string     `yaml:"name"`
-	URL   string     `yaml:"url"`
-	Probe *PeerProbe `yaml:"probe"`
-}
-
-// PeerTarget is a thing the mesh judges up or down from its probes.
+// PeerTarget is a thing the watch judges up or down from its probes.
 type PeerTarget struct {
 	Name   string      `yaml:"name"`
 	After  []string    `yaml:"after"` // targets that must be up for this one to be judged
@@ -515,33 +512,80 @@ type TelegramConfig struct {
 	APIURL string `yaml:"api_url"` // default https://api.telegram.org
 }
 
-// UnmarshalYAML reads interval as text so that a day suffix works. The range
-// is checked in validate, and only when the mesh is enabled.
-func (p *PeersConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
+// removedPeerKeys are keys of the view-exchange design that never shipped.
+// They get their own error, so an old config says what changed.
+var removedPeerKeys = map[string]bool{
+	"listen": true, "secret": true, "previous_secret": true, "rank": true, "observers": true,
+}
+
+// checkKeys refuses a mapping key not in allowed. where names the block.
+func checkKeys(n *yaml.Node, where string, allowed ...string) error {
+	if n.Kind != yaml.MappingNode {
+		return nil
+	}
+	ok := make(map[string]bool, len(allowed))
+	for _, a := range allowed {
+		ok[a] = true
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k := n.Content[i].Value
+		if ok[k] {
+			continue
+		}
+		if where == "peers" && removedPeerKeys[k] {
+			return fmt.Errorf("peers.%s (line %d): no longer supported: observers do not exchange views; "+
+				"use peers.role and, on a backup, peers.primary_probe", k, n.Content[i].Line)
+		}
+		return fmt.Errorf("%s.%s (line %d): unknown key", where, k, n.Content[i].Line)
+	}
+	return nil
+}
+
+// UnmarshalYAML refuses unknown keys, reads interval as text so that a day
+// suffix works, and takes primary_probe as one probe or a list. The interval
+// range is checked in validate, and only when the watch is enabled.
+func (p *PeersConfig) UnmarshalYAML(n *yaml.Node) error {
+	if err := checkKeys(n, "peers", "enabled", "observer", "name", "interval", "dry_run", "role",
+		"primary_probe", "resolvers", "panopticon_target", "controls", "targets", "telegram"); err != nil {
+		return err
+	}
 	var raw struct {
 		Enabled          bool           `yaml:"enabled"`
 		Observer         bool           `yaml:"observer"`
 		Name             string         `yaml:"name"`
 		Interval         string         `yaml:"interval"`
 		DryRun           bool           `yaml:"dry_run"`
-		Rank             []string       `yaml:"rank"`
-		Listen           string         `yaml:"listen"`
-		Secret           string         `yaml:"secret"`
-		PreviousSecret   string         `yaml:"previous_secret"`
+		Role             string         `yaml:"role"`
+		PrimaryProbe     yaml.Node      `yaml:"primary_probe"`
 		Resolvers        []string       `yaml:"resolvers"`
 		PanopticonTarget string         `yaml:"panopticon_target"`
 		Controls         []PeerProbe    `yaml:"controls"`
-		Observers        []PeerObserver `yaml:"observers"`
 		Targets          []PeerTarget   `yaml:"targets"`
 		Telegram         TelegramConfig `yaml:"telegram"`
 	}
-	if err := unmarshal(&raw); err != nil {
+	if err := n.Decode(&raw); err != nil {
 		return err
 	}
 	*p = PeersConfig{Enabled: raw.Enabled, Observer: raw.Observer, Name: raw.Name, DryRun: raw.DryRun,
-		Rank: raw.Rank, Listen: raw.Listen, Secret: raw.Secret, PreviousSecret: raw.PreviousSecret,
-		Resolvers: raw.Resolvers, PanopticonTarget: raw.PanopticonTarget, Controls: raw.Controls,
-		Observers: raw.Observers, Targets: raw.Targets, Telegram: raw.Telegram}
+		Role: raw.Role, Resolvers: raw.Resolvers, PanopticonTarget: raw.PanopticonTarget,
+		Controls: raw.Controls, Targets: raw.Targets, Telegram: raw.Telegram}
+	switch raw.PrimaryProbe.Kind {
+	case 0:
+	case yaml.MappingNode:
+		var one PeerProbe
+		if err := raw.PrimaryProbe.Decode(&one); err != nil {
+			return err
+		}
+		p.PrimaryProbes = []PeerProbe{one}
+	case yaml.SequenceNode:
+		if err := raw.PrimaryProbe.Decode(&p.PrimaryProbes); err != nil {
+			return err
+		}
+	default:
+		if raw.PrimaryProbe.Tag != "!!null" {
+			return fmt.Errorf("peers.primary_probe (line %d): must be a probe or a list of probes", raw.PrimaryProbe.Line)
+		}
+	}
 	if raw.Interval != "" {
 		v, err := parseDuration(raw.Interval)
 		if err != nil {
@@ -552,8 +596,31 @@ func (p *PeersConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	return nil
 }
 
-// UnmarshalYAML reads max_age as text so that a day suffix works.
-func (p *PeerProbe) UnmarshalYAML(unmarshal func(interface{}) error) error {
+// UnmarshalYAML refuses unknown keys.
+func (t *PeerTarget) UnmarshalYAML(n *yaml.Node) error {
+	if err := checkKeys(n, "peers.targets[]", "name", "after", "alert", "probes"); err != nil {
+		return err
+	}
+	type plain PeerTarget
+	return n.Decode((*plain)(t))
+}
+
+// UnmarshalYAML refuses unknown keys.
+func (c *TelegramConfig) UnmarshalYAML(n *yaml.Node) error {
+	if err := checkKeys(n, "peers.telegram", "token", "chat_id", "api_url"); err != nil {
+		return err
+	}
+	type plain TelegramConfig
+	return n.Decode((*plain)(c))
+}
+
+// UnmarshalYAML refuses unknown keys and reads max_age as text so that a day
+// suffix works.
+func (p *PeerProbe) UnmarshalYAML(n *yaml.Node) error {
+	if err := checkKeys(n, "peers probe", "name", "type", "address", "url", "connect", "expect",
+		"interface", "peer_key", "max_age"); err != nil {
+		return err
+	}
 	var raw struct {
 		Name      string `yaml:"name"`
 		Type      string `yaml:"type"`
@@ -565,7 +632,7 @@ func (p *PeerProbe) UnmarshalYAML(unmarshal func(interface{}) error) error {
 		PeerKey   string `yaml:"peer_key"`
 		MaxAge    string `yaml:"max_age"`
 	}
-	if err := unmarshal(&raw); err != nil {
+	if err := n.Decode(&raw); err != nil {
 		return err
 	}
 	*p = PeerProbe{Name: raw.Name, Type: raw.Type, Address: raw.Address, URL: raw.URL,
@@ -606,10 +673,8 @@ func (p *PeersConfig) applyDefaults(node string) {
 	for i := range p.Controls {
 		p.Controls[i].applyDefaults()
 	}
-	for i := range p.Observers {
-		if p.Observers[i].Probe != nil {
-			p.Observers[i].Probe.applyDefaults()
-		}
+	for i := range p.PrimaryProbes {
+		p.PrimaryProbes[i].applyDefaults()
 	}
 	for i := range p.Targets {
 		t := &p.Targets[i]
@@ -624,9 +689,9 @@ func (p *PeersConfig) applyDefaults(node string) {
 
 var peerTargetName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-// reservedPeerName is the key of the peer controls item, so no target or
-// observer may use it.
-const reservedPeerName = "controls"
+// reservedPeerNames are the keys of the controls and primary items, so no
+// target may use them.
+var reservedPeerNames = map[string]bool{"controls": true, "primary": true}
 
 // peerHostName checks a name that becomes an MQTT topic segment. Upper case is
 // allowed, since host names are.
@@ -711,25 +776,23 @@ func (p PeersConfig) validate() error {
 	if p.Interval < minPeersInterval || p.Interval > maxPeersInterval {
 		return fmt.Errorf("peers.interval %v: must be between 15s and 5m", p.Interval)
 	}
-	if p.Listen != "" {
-		if err := ipPort(p.Listen, false); err != nil {
-			return fmt.Errorf("peers.listen %q: must be a specific ip:port, not a wildcard or name: %v", p.Listen, err)
-		}
-	}
-	if p.Secret != "" && len(p.Secret) < minPeersSecret {
-		return fmt.Errorf("peers.secret: must be at least %d bytes", minPeersSecret)
-	}
-	if p.PreviousSecret != "" && len(p.PreviousSecret) < minPeersSecret {
-		return fmt.Errorf("peers.previous_secret: must be at least %d bytes", minPeersSecret)
-	}
 	for _, r := range p.Resolvers {
 		if err := ipPort(r, false); err != nil {
 			return fmt.Errorf("peers.resolvers %q: must be a specific ip:port: %v", r, err)
 		}
 	}
 	if p.Observer {
-		if len(p.Secret) < minPeersSecret {
-			return fmt.Errorf("peers.secret: an observer needs a secret of at least %d bytes", minPeersSecret)
+		switch p.Role {
+		case RolePrimary:
+			if len(p.PrimaryProbes) > 0 {
+				return fmt.Errorf("peers.primary_probe: only a backup observer probes the primary")
+			}
+		case RoleBackup:
+			if len(p.PrimaryProbes) == 0 {
+				return fmt.Errorf("peers.primary_probe: a backup observer needs at least one probe of its primary")
+			}
+		default:
+			return fmt.Errorf("peers.role %q: an observer must be primary or backup", p.Role)
 		}
 		if len(p.Controls) == 0 {
 			return fmt.Errorf("peers.controls: an observer needs at least one control probe")
@@ -737,35 +800,13 @@ func (p PeersConfig) validate() error {
 		if !p.DryRun && (p.Telegram.Token == "" || p.Telegram.ChatID == "") {
 			return fmt.Errorf("peers.telegram: an observer that is not in dry_run needs token and chat_id")
 		}
-	}
-	// Rank entries must match the names exactly, case included: the alerter
-	// ranks by exact name, and an entry that differs only in case would leave
-	// an observer unranked and let two of them page. Duplicates are refused
-	// ignoring case.
-	own := false
-	known := map[string]bool{p.Name: true}
-	for _, o := range p.Observers {
-		known[o.Name] = true
-	}
-	seenRank := map[string]bool{}
-	for _, r := range p.Rank {
-		if err := peerHostName("peers.rank", r); err != nil {
-			return err
+	} else {
+		if p.Role != "" {
+			return fmt.Errorf("peers.role: only an observer has a role")
 		}
-		lr := strings.ToLower(r)
-		if p.Observer {
-			if seenRank[lr] {
-				return fmt.Errorf("peers.rank %q: listed twice", r)
-			}
-			if !known[r] {
-				return fmt.Errorf("peers.rank %q: neither this observer nor a configured observer (names must match exactly, case included)", r)
-			}
+		if len(p.PrimaryProbes) > 0 {
+			return fmt.Errorf("peers.primary_probe: only a backup observer probes the primary")
 		}
-		seenRank[lr] = true
-		own = own || r == p.Name
-	}
-	if p.Observer && !own {
-		return fmt.Errorf("peers.rank: must list this observer's own name %q", p.Name)
 	}
 	if p.telegramURLBad() {
 		return fmt.Errorf("peers.telegram.api_url: must be an http:// or https:// URL")
@@ -775,44 +816,24 @@ func (p PeersConfig) validate() error {
 			return err
 		}
 	}
-	names := map[string]bool{strings.ToLower(p.Name): true}
-	for i, o := range p.Observers {
-		if err := peerHostName(fmt.Sprintf("peers.observers[%d].name", i), o.Name); err != nil {
+	for i, c := range p.PrimaryProbes {
+		if err := c.validate(fmt.Sprintf("peers.primary_probe[%d]", i)); err != nil {
 			return err
 		}
-		if strings.EqualFold(o.Name, reservedPeerName) {
-			return fmt.Errorf("peers.observers[%d].name %q: reserved for the controls item", i, o.Name)
-		}
-		if names[strings.ToLower(o.Name)] {
-			return fmt.Errorf("peers.observers[%d].name %q: duplicate of this host or another observer", i, o.Name)
-		}
-		names[strings.ToLower(o.Name)] = true
-		if o.URL != "" {
-			if err := httpURL(o.URL); err != nil {
-				return fmt.Errorf("peers.observers[%d].url: %v", i, err)
-			}
-		}
-		if o.Probe != nil {
-			if p.Observer {
-				return fmt.Errorf("peers.observers[%d].probe: only non-observer hosts probe an observer", i)
-			}
-			if err := o.Probe.validate(fmt.Sprintf("peers.observers[%d].probe", i)); err != nil {
-				return err
-			}
-		}
 	}
+	names := map[string]bool{}
 	earlier := map[string]bool{}
 	for i, t := range p.Targets {
 		if !peerTargetName.MatchString(t.Name) {
 			return fmt.Errorf("peers.targets[%d].name %q: must match %s", i, t.Name, peerTargetName)
 		}
-		if t.Name == reservedPeerName {
-			return fmt.Errorf("peers.targets[%d].name %q: reserved for the controls item", i, t.Name)
+		if reservedPeerNames[t.Name] {
+			return fmt.Errorf("peers.targets[%d].name %q: reserved for the %s item", i, t.Name, t.Name)
 		}
-		if names[strings.ToLower(t.Name)] {
-			return fmt.Errorf("peers.targets[%d].name %q: duplicate of another target or an observer", i, t.Name)
+		if names[t.Name] {
+			return fmt.Errorf("peers.targets[%d].name %q: duplicate of another target", i, t.Name)
 		}
-		names[strings.ToLower(t.Name)] = true
+		names[t.Name] = true
 		switch t.Alert {
 		case "always", "fallback":
 		default:

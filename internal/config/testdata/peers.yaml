@@ -1,19 +1,18 @@
-node: observer-a
+node: observer-b
 peers:
   enabled: true
   observer: true
-  listen: 192.0.2.10:9465
-  secret: ${TEST_PEER_SECRET}
-  rank: [observer-a, observer-b]
+  role: backup
+  primary_probe:
+    name: primary-web
+    type: tcp
+    address: 203.0.113.10:443
   resolvers: [192.0.2.53:53]
   panopticon_target: panopticon
   controls:
     - name: control-1
       type: tcp
       address: 198.51.100.1:443
-  observers:
-    - name: observer-b
-      url: http://192.0.2.20:9465/view
   targets:
     - name: home
       probes:

@@ -438,7 +438,6 @@ func TestSystemdExcludeInvalidPattern(t *testing.T) {
 
 func peersEnv(t *testing.T) {
 	t.Helper()
-	t.Setenv("TEST_PEER_SECRET", strings.Repeat("k", 32))
 	t.Setenv("TEST_PEER_TOKEN", "123456:tg_token_value")
 }
 
@@ -449,14 +448,20 @@ func TestPeersDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := cfg.Peers
-	if p.Name != "observer-a" {
-		t.Errorf("name: %q", p.Name)
+	if p.Name != "observer-b" || p.Role != RoleBackup {
+		t.Errorf("name %q role %q", p.Name, p.Role)
 	}
 	if p.Interval != 60*time.Second {
 		t.Errorf("interval: %v", p.Interval)
 	}
 	if p.Telegram.APIURL != "https://api.telegram.org" {
 		t.Errorf("api_url: %q", p.Telegram.APIURL)
+	}
+	if p.Telegram.Token != "123456:tg_token_value" {
+		t.Errorf("token: %q", p.Telegram.Token)
+	}
+	if len(p.PrimaryProbes) != 1 || p.PrimaryProbes[0].Address != "203.0.113.10:443" {
+		t.Errorf("primary_probe as one probe: %+v", p.PrimaryProbes)
 	}
 	if len(p.Targets) != 2 {
 		t.Fatalf("targets: %d", len(p.Targets))
@@ -470,27 +475,13 @@ func TestPeersDefaults(t *testing.T) {
 	if got := p.Targets[0].Probes[1].Expect; got != "any" {
 		t.Errorf("http expect: %q", got)
 	}
-	if p.Targets[1].After[0] != "home" || p.Observers[0].URL == "" {
-		t.Errorf("after/observers not read: %+v %+v", p.Targets[1], p.Observers)
+	if p.Targets[1].After[0] != "home" {
+		t.Errorf("after not read: %+v", p.Targets[1])
 	}
 }
 
-func TestPeersSecretFromEnv(t *testing.T) {
-	peersEnv(t)
-	cfg, err := Load("testdata/peers.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Peers.Secret != strings.Repeat("k", 32) {
-		t.Fatalf("secret: %q", cfg.Peers.Secret)
-	}
-	if cfg.Peers.Telegram.Token != "123456:tg_token_value" {
-		t.Fatalf("token: %q", cfg.Peers.Telegram.Token)
-	}
-}
-
-// peersCase loads testdata/peers.yaml with one edit applied.
-func loadPeersEdited(t *testing.T, edits ...[2]string) error {
+// loadPeersEdited loads testdata/peers.yaml with the edits applied.
+func loadPeersEdited(t *testing.T, edits ...[2]string) (Config, error) {
 	t.Helper()
 	peersEnv(t)
 	raw, err := os.ReadFile("testdata/peers.yaml")
@@ -508,37 +499,64 @@ func loadPeersEdited(t *testing.T, edits ...[2]string) error {
 	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Load(path)
-	return err
+	return Load(path)
+}
+
+const fixturePrimary = "  primary_probe:\n    name: primary-web\n    type: tcp\n    address: 203.0.113.10:443\n"
+
+func TestPeersPrimaryProbeList(t *testing.T) {
+	cfg, err := loadPeersEdited(t, [2]string{fixturePrimary,
+		"  primary_probe:\n    - {name: a, type: tcp, address: \"203.0.113.10:443\"}\n    - {name: b, type: http, url: \"https://203.0.113.10/\"}\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pp := cfg.Peers.PrimaryProbes
+	if len(pp) != 2 || pp[0].Name != "a" || pp[1].Expect != "any" {
+		t.Fatalf("primary probes: %+v", pp)
+	}
+}
+
+func TestPeersPrimaryRole(t *testing.T) {
+	cfg, err := loadPeersEdited(t, [2]string{"role: backup", "role: primary"}, [2]string{fixturePrimary, ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Peers.Role != RolePrimary || len(cfg.Peers.PrimaryProbes) != 0 {
+		t.Fatalf("peers: %+v", cfg.Peers)
+	}
 }
 
 func TestPeersValidation(t *testing.T) {
-	peersEnv(t)
-	if _, err := Load("testdata/peers-wildcard.yaml"); err == nil || !strings.Contains(err.Error(), "peers.listen") {
-		t.Errorf("wildcard fixture: %v", err)
-	}
-	listen := "listen: 192.0.2.10:9465"
 	cases := []struct {
 		name  string
 		edits [][2]string
 		want  []string
 	}{
-		{"v6 wildcard", [][2]string{{listen, "listen: \"[::]:9465\""}}, []string{"peers.listen"}},
-		{"name not ip", [][2]string{{listen, "listen: observer-a:9465"}}, []string{"peers.listen"}},
-		{"port zero", [][2]string{{listen, "listen: 192.0.2.10:0"}}, []string{"peers.listen"}},
-		{"short secret", [][2]string{{"${TEST_PEER_SECRET}", "short"}}, []string{"peers.secret"}},
-		{"rank lacks self", [][2]string{{"rank: [observer-a, observer-b]", "rank: [observer-b]"}}, []string{"peers.rank"}},
-		{"rank slash", [][2]string{{"rank: [observer-a, observer-b]", "rank: [observer-a, \"observer/b\"]"}}, []string{"peers.rank"}},
+		{"no role", [][2]string{{"  role: backup\n", ""}}, []string{"peers.role"}},
+		{"bad role", [][2]string{{"role: backup", "role: tertiary"}}, []string{"peers.role", "tertiary"}},
+		{"backup without primary probe", [][2]string{{fixturePrimary, ""}}, []string{"peers.primary_probe", "backup"}},
+		{"primary with primary probe", [][2]string{{"role: backup", "role: primary"}}, []string{"peers.primary_probe"}},
+		{"primary probe scalar", [][2]string{{fixturePrimary, "  primary_probe: 203.0.113.10:443\n"}}, []string{"peers.primary_probe"}},
+		{"primary probe bad", [][2]string{{"address: 203.0.113.10:443", "address: 203.0.113.10"}}, []string{"peers.primary_probe[0]"}},
+		{"role on non-observer", [][2]string{{"observer: true", "observer: false"}}, []string{"peers.role"}},
+		{"primary probe on non-observer", [][2]string{{"observer: true", "observer: false"}, {"  role: backup\n", ""}}, []string{"peers.primary_probe"}},
+		{"removed listen", [][2]string{{"role: backup\n", "role: backup\n  listen: 192.0.2.10:9465\n"}}, []string{"peers.listen", "no longer supported"}},
+		{"removed secret", [][2]string{{"role: backup\n", "role: backup\n  secret: x\n"}}, []string{"peers.secret", "no longer supported"}},
+		{"removed rank", [][2]string{{"role: backup\n", "role: backup\n  rank: [observer-a, observer-b]\n"}}, []string{"peers.rank", "no longer supported"}},
+		{"removed observers", [][2]string{{"role: backup\n", "role: backup\n  observers:\n    - {name: observer-a}\n"}}, []string{"peers.observers", "no longer supported"}},
+		{"unknown key", [][2]string{{"role: backup\n", "role: backup\n  sendr: x\n"}}, []string{"peers.sendr", "unknown key"}},
+		{"unknown target key", [][2]string{{"      alert: always\n", "      alert: always\n      alrt: x\n"}}, []string{"peers.targets[].alrt", "unknown key"}},
+		{"unknown probe key", [][2]string{{"          connect: 192.0.2.30:443\n", "          connect: 192.0.2.30:443\n          conect: x\n"}}, []string{"conect", "unknown key"}},
+		{"unknown telegram key", [][2]string{{"  telegram:\n", "  telegram:\n    chat: x\n"}}, []string{"peers.telegram.chat", "unknown key"}},
 		{"no controls", [][2]string{{"  controls:\n    - name: control-1\n      type: tcp\n      address: 198.51.100.1:443\n", "  controls: []\n"}}, []string{"peers.controls"}},
 		{"no token", [][2]string{{"${TEST_PEER_TOKEN}", "\"\""}}, []string{"peers.telegram"}},
 		{"no chat id", [][2]string{{"chat_id: \"-100123\"", "chat_id: \"\""}}, []string{"peers.telegram"}},
-		{"observer clashes with target", [][2]string{{"- name: observer-b", "- name: home"}, {"rank: [observer-a, observer-b]", "rank: [observer-a, home]"}}, []string{"peers.targets"}},
 		{"target twice", [][2]string{{"- name: panopticon", "- name: home"}}, []string{"peers.targets"}},
 		{"bad target name", [][2]string{{"- name: home", "- name: Home!"}}, []string{"peers.targets"}},
 		{"after unknown", [][2]string{{"after: [home]", "after: [nope]"}}, []string{"peers.targets"}},
 		{"after itself", [][2]string{{"after: [home]", "after: [panopticon]"}}, []string{"peers.targets"}},
 		{"after later", [][2]string{{"- name: home\n", "- name: home\n      after: [panopticon]\n"}}, []string{"peers.targets"}},
-		{"probe type", [][2]string{{"type: tcp", "type: icmp"}}, []string{"peers", "type"}},
+		{"probe type", [][2]string{{"type: tcp\n      address: 198.51.100.1:443", "type: icmp\n      address: 198.51.100.1:443"}}, []string{"peers", "type"}},
 		{"tcp address", [][2]string{{"address: 198.51.100.1:443", "address: 198.51.100.1"}}, []string{"address"}},
 		{"http scheme", [][2]string{{"url: https://home.example.org/", "url: ftp://home.example.org/"}}, []string{"url"}},
 		{"http expect", [][2]string{{"url: https://home.example.org/\n", "url: https://home.example.org/\n          expect: 3xx\n"}}, []string{"expect"}},
@@ -548,20 +566,14 @@ func TestPeersValidation(t *testing.T) {
 		{"interval high", [][2]string{{"observer: true\n", "observer: true\n  interval: 10m\n"}}, []string{"peers.interval"}},
 		{"panopticon target", [][2]string{{"panopticon_target: panopticon", "panopticon_target: nope"}}, []string{"peers.panopticon_target"}},
 		{"api url hides value", [][2]string{{"  telegram:\n", "  telegram:\n    api_url: api.example.org/bot123:secret\n"}}, []string{"peers.telegram.api_url"}},
-		{"observer clashes by case", [][2]string{{"- name: observer-b", "- name: Observer-A"}, {"rank: [observer-a, observer-b]", "rank: [observer-a]"}}, []string{"peers.observers"}},
-		{"target clashes with observer by case", [][2]string{{"- name: home", "- name: observer-b"}}, []string{"peers.targets"}},
-		{"rank twice", [][2]string{{"rank: [observer-a, observer-b]", "rank: [observer-a, observer-b, observer-b]"}}, []string{"peers.rank"}},
-		{"rank unknown", [][2]string{{"rank: [observer-a, observer-b]", "rank: [observer-a, observer-b, observer-c]"}}, []string{"peers.rank"}},
-		{"rank other case", [][2]string{{"rank: [observer-a, observer-b]", "rank: [observer-a, Observer-B]"}}, []string{"peers.rank", "Observer-B"}},
-		{"rank own name other case", [][2]string{{"rank: [observer-a, observer-b]", "rank: [Observer-A, observer-b]"}}, []string{"peers.rank", "Observer-A"}},
-		{"rank twice by case", [][2]string{{"rank: [observer-a, observer-b]", "rank: [observer-a, observer-b, Observer-B]"}}, []string{"peers.rank", "twice"}},
+		{"resolver name", [][2]string{{"resolvers: [192.0.2.53:53]", "resolvers: [dns.example.org:53]"}}, []string{"peers.resolvers"}},
 		{"alert", [][2]string{{"alert: always", "alert: sometimes"}}, []string{"alert"}},
 		{"target named controls", [][2]string{{"- name: panopticon", "- name: controls"}, {"panopticon_target: panopticon", "panopticon_target: home"}}, []string{"peers.targets", "controls"}},
-		{"observer named controls", [][2]string{{"- name: observer-b", "- name: controls"}, {"rank: [observer-a, observer-b]", "rank: [observer-a, controls]"}}, []string{"peers.observers", "controls"}},
+		{"target named primary", [][2]string{{"- name: panopticon", "- name: primary"}, {"panopticon_target: panopticon", "panopticon_target: home"}}, []string{"peers.targets", "primary"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := loadPeersEdited(t, c.edits...)
+			_, err := loadPeersEdited(t, c.edits...)
 			if err == nil {
 				t.Fatal("expected an error")
 			}
@@ -577,22 +589,44 @@ func TestPeersValidation(t *testing.T) {
 	}
 }
 
-func TestPeersObserverNames(t *testing.T) {
-	// Host names keep their case: observer and rank entries are not target names.
-	err := loadPeersEdited(t,
-		[2]string{"node: observer-a", "node: Observer-A"},
-		[2]string{"rank: [observer-a, observer-b]", "rank: [Observer-A, Observer-B]"},
-		[2]string{"- name: observer-b", "- name: Observer-B"})
+func TestPeersObserverName(t *testing.T) {
+	// Host names keep their case.
+	cfg, err := loadPeersEdited(t, [2]string{"node: observer-b", "node: Observer-B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Peers.Name != "Observer-B" {
+		t.Fatalf("name %q", cfg.Peers.Name)
+	}
+}
+
+func TestPeersNonObserverTargets(t *testing.T) {
+	// The home agent watches the observers as plain targets: no role, no
+	// controls, no Telegram.
+	_, err := loadPeersEdited(t,
+		[2]string{"observer: true", "observer: false"},
+		[2]string{"  role: backup\n", ""},
+		[2]string{fixturePrimary, ""},
+		[2]string{"${TEST_PEER_TOKEN}", "\"\""})
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestPeersDisabledSkipsValidation(t *testing.T) {
-	err := loadPeersEdited(t,
+	_, err := loadPeersEdited(t,
 		[2]string{"enabled: true", "enabled: false"},
-		[2]string{"listen: 192.0.2.10:9465", "listen: 0.0.0.0:9465"})
+		[2]string{"role: backup", "role: tertiary"})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPeersDisabledStillRefusesUnknownKeys(t *testing.T) {
+	_, err := loadPeersEdited(t,
+		[2]string{"enabled: true", "enabled: false"},
+		[2]string{"role: backup\n", "role: backup\n  listen: 192.0.2.10:9465\n"})
+	if err == nil || !strings.Contains(err.Error(), "peers.listen") {
+		t.Fatalf("error: %v", err)
 	}
 }
