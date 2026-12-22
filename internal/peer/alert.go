@@ -118,7 +118,10 @@ func (a *Alerter) stepTarget(now time.Time, v Verdict, views map[string]Received
 			a.close(v.Target, now)
 			return Message{}, false
 		}
-		ep.Recovering = true
+		if !ep.Recovering {
+			ep.Recovering = true
+			ep.UpAt = upAt(v, views, ep.Start, now)
+		}
 		// A recovery record matches on target and kind only, and only from
 		// the first problem message of this episode on, less a slack for
 		// clock skew between observers, and never from before the target's
@@ -137,6 +140,7 @@ func (a *Alerter) stepTarget(now time.Time, v Verdict, views map[string]Received
 		m := Message{Event: a.eventOf(v.Target, ep) + "-r", Target: v.Target, Severity: sev, Kind: KindRecovery}
 		rv := v
 		rv.Since = ep.Start
+		rv.UpAt = ep.UpAt
 		m.Text = FormatMessage(m, rv, views, a.loc)
 		return m, true
 
@@ -153,6 +157,7 @@ func (a *Alerter) stepTarget(now time.Time, v Verdict, views map[string]Received
 		if ep.Recovering {
 			// Back down before the recovery went out: same episode, no new page.
 			ep.Recovering = false
+			ep.UpAt = time.Time{}
 			delete(ep.Due, keyRecovery)
 		}
 		// Known limit: a kind that oscillates (down_single <-> path) restarts
@@ -201,6 +206,24 @@ func (a *Alerter) stepTarget(now time.Time, v Verdict, views map[string]Received
 	}
 	// unknown and cut_off neither open nor close an episode, and send nothing.
 	return Message{}, false
+}
+
+// upAt is when target came back up: the latest Since among the counting
+// observers' up statuses (the verdict is up once all of them are), else now,
+// the step that first sees the verdict up. A Since outside start..now is not
+// trusted.
+func upAt(v Verdict, views map[string]Received, start, now time.Time) time.Time {
+	var t time.Time
+	for _, o := range v.Up {
+		st := views[o].View.Targets[v.Target]
+		if st.State == StateUp && st.Since.After(t) {
+			t = st.Since
+		}
+	}
+	if t.IsZero() || t.Before(start) || t.After(now) {
+		return now
+	}
+	return t
 }
 
 // mayQueue applies the sender ranking: it reports whether this observer sends

@@ -125,3 +125,40 @@ func TestAlerterSetsAfterUp(t *testing.T) {
 		t.Fatalf("home not up: %+v", msgs)
 	}
 }
+
+func TestFormatMessageSkipsTargetAndUnreachableViews(t *testing.T) {
+	t0 := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+	up := map[string]TargetStatus{"home": {State: StateUp}}
+	views := map[string]Received{
+		"observer-a": {View: View{V: 1, Observer: "observer-a", At: t0, Controls: true, Targets: up}, At: t0},
+		// The target observer's own view, last received long ago.
+		"observer-b": {View: View{V: 1, Observer: "observer-b", At: t0.Add(-8 * time.Minute), Controls: true, Targets: up}, At: t0.Add(-8 * time.Minute)},
+		"observer-c": {View: View{V: 1, Observer: "observer-c", At: t0.Add(-9 * time.Minute), Controls: true, Targets: up}, At: t0.Add(-9 * time.Minute)},
+	}
+	v := Verdict{Target: "observer-b", Kind: VerdictDownSingle, Since: t0.Add(-7 * time.Minute),
+		Down: []string{"observer-a"}, Unreachable: []string{"observer-c"}}
+	m := Message{Event: "observer-b-20260110T1153Z", Target: "observer-b", Severity: SeverityPage, Kind: "problem"}
+	got := FormatMessage(m, v, views, time.UTC)
+	want := strings.Join([]string{
+		"Off-site watch: observer-b down, seen by one observer",
+		"Since 11:53 UTC (7 min)",
+		"Down: observer-a",
+		"observer-a still reaches: home, controls",
+		"Event observer-b-20260110T1153Z",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestFormatMessageRecoveryEndsWhenUp(t *testing.T) {
+	t0 := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+	v := Verdict{Target: "home", Kind: VerdictUp, Since: t0.Add(-20 * time.Minute), UpAt: t0.Add(-3 * time.Minute),
+		Up: []string{"observer-a", "observer-b"}}
+	m := Message{Event: "home-20260110T1140Z-r", Target: "home", Severity: SeverityPage, Kind: "recovery"}
+	got := FormatMessage(m, v, msgViews(t0), time.UTC)
+	lines := strings.Split(got, "\n")
+	if lines[0] != "Off-site watch: home back up after 17 min" || lines[1] != "Since 11:40 UTC (17 min)" {
+		t.Fatalf("got:\n%s", got)
+	}
+}

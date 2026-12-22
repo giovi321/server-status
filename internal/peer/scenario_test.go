@@ -232,8 +232,8 @@ func TestScenarioFirstSenderCannotReachTelegram(t *testing.T) {
 			"observer-b still reaches: observer-a, controls",
 			"Event home-20260110T1201Z")},
 		{23, "observer-b", lines(
-			"Off-site watch: home back up after 22 min",
-			"Since "+clk(1)+" (22 min)",
+			"Off-site watch: home back up after 19 min",
+			"Since "+clk(1)+" (19 min)",
 			"Up: observer-a, observer-b",
 			"observer-a still reaches: home, observer-b, panopticon, tunnel, controls",
 			"observer-b still reaches: home, observer-a, panopticon, tunnel, controls",
@@ -315,10 +315,6 @@ func TestScenarioTunnelBetweenObserversDown(t *testing.T) {
 				"Since "+clk(1)+" (7 min)",
 				"Down: observer-a",
 				"observer-a still reaches: home, panopticon, tunnel, controls",
-				// Known limit: observer-b's last view (minute 0) still shows,
-				// since Decide skips the target observer and so never lists it
-				// as unreachable.
-				"observer-b still reaches: home, panopticon, tunnel, controls",
 				"Event observer-b-20260110T1201Z")},
 		})
 	})

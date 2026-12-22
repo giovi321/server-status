@@ -256,7 +256,9 @@ func (e *Engine) Tick(ctx context.Context) {
 	own := e.own
 	e.mu.Unlock()
 
-	// The swap posts this tick's view, so the peer decides on fresh statuses.
+	// The swap runs after the probes and posts this tick's view, so the peer
+	// decides on fresh statuses. Worst case a tick takes ProbeTimeout plus
+	// swapTimeout (about 15s), inside the shortest interval.
 	swaps := e.swap(ctx, own)
 
 	e.mu.Lock()

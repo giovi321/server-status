@@ -42,6 +42,11 @@ func FormatMessage(m Message, v Verdict, views map[string]Received, loc *time.Lo
 		}
 	}
 	clock := func(t time.Time) string { return t.In(loc).Format("15:04 MST") }
+	// A recovery measures the outage up to when the target came back, not
+	// up to when the message goes out.
+	if m.Kind == KindRecovery && !v.UpAt.IsZero() {
+		now = v.UpAt
+	}
 
 	var lines []string
 	switch {
@@ -75,13 +80,16 @@ func FormatMessage(m Message, v Verdict, views map[string]Received, loc *time.Lo
 		lines = append(lines, "Up: "+strings.Join(v.Up, ", "))
 	}
 
-	unreachable := make(map[string]bool, len(v.Unreachable))
+	// Only fresh views are shown: an unreachable observer's view is old, and
+	// so may be the view of the observer the message is about.
+	skip := make(map[string]bool, len(v.Unreachable)+1)
 	for _, o := range v.Unreachable {
-		unreachable[o] = true
+		skip[o] = true
 	}
+	skip[v.Target] = true
 	observers := make([]string, 0, len(views))
 	for o := range views {
-		if !unreachable[o] {
+		if !skip[o] {
 			observers = append(observers, o)
 		}
 	}

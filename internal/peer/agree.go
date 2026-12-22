@@ -28,6 +28,9 @@ type Verdict struct {
 	// AfterUp lists the target's after-targets when all are up. Decide never
 	// fills it; the alerter sets it before formatting a down message.
 	AfterUp []string
+	// UpAt is when the target came back up. Decide never fills it; the
+	// alerter sets it before formatting a recovery message.
+	UpAt time.Time
 }
 
 // Received is a view as this observer holds it. At is the receiver's clock at

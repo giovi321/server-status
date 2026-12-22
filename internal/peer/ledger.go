@@ -28,6 +28,7 @@ type episode struct {
 	Kind       VerdictKind          `json:"kind"`
 	KindSeen   time.Time            `json:"kind_seen"`            // when this observer's Step first saw Kind
 	Recovering bool                 `json:"recovering,omitempty"` // verdict is back up, recovery pending
+	UpAt       time.Time            `json:"up_at,omitempty"`      // when the target came back up, set when Recovering starts
 	Due        map[string]time.Time `json:"due,omitempty"`        // message key -> step it first became due here
 	Sent       map[string]string    `json:"sent,omitempty"`       // message key -> sentHere or sentElsewhere
 }

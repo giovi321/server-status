@@ -597,3 +597,46 @@ func TestAlerterRecoveryIgnoresRecordBeforePreviousClose(t *testing.T) {
 		t.Fatalf("this observer must send its own recovery: %+v", r)
 	}
 }
+
+// upViews returns fresh views of both observers seeing home up since upSince
+// (zero: no since).
+func upViews(now, upSince time.Time) map[string]Received {
+	st := map[string]TargetStatus{"home": {State: StateUp, Since: upSince}}
+	return map[string]Received{
+		"observer-a": {View: View{V: 1, Observer: "observer-a", At: now, Controls: true, Targets: st}, At: now},
+		"observer-b": {View: View{V: 1, Observer: "observer-b", At: now, Controls: true, Targets: st}, At: now},
+	}
+}
+
+func TestAlerterRecoveryDurationEndsWhenUp(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		upSince time.Time
+		want    string
+	}{
+		{"from the statuses", at(1), "Off-site watch: home back up after 4 min\nSince 11:57 UTC (4 min)\n"},
+		{"first seen up", time.Time{}, "Off-site watch: home back up after 5 min\nSince 11:57 UTC (5 min)\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, "observer-b")
+			down := verdict("home", VerdictDown, at(-3), both, nil, nil)
+			up := verdict("home", VerdictUp, time.Time{}, nil, both, nil)
+			rec := SentRecord{Event: "home-20260110T1157Z", Target: "home", Severity: SeverityPage, Kind: "problem", At: at(0)}
+			if msgs := h.step(at(0), []Verdict{down}, twoViews(at(0), rec), false); len(msgs) != 0 {
+				t.Fatalf("t0: %+v", msgs)
+			}
+			// First seen up at +2m; second in rank, so the recovery waits to +4m.
+			if msgs := h.step(at(2), []Verdict{up}, upViews(at(2), c.upSince), false); len(msgs) != 0 {
+				t.Fatalf("+2m: %+v", msgs)
+			}
+			h = newHarnessAt(t, "observer-b", h.ledgerPath) // the up instant survives a restart
+			if msgs := h.step(at(3), []Verdict{up}, upViews(at(3), c.upSince), false); len(msgs) != 0 {
+				t.Fatalf("+3m: %+v", msgs)
+			}
+			msgs := h.step(at(4), []Verdict{up}, upViews(at(4), c.upSince), false)
+			if len(msgs) != 1 || msgs[0].Kind != "recovery" || !strings.HasPrefix(msgs[0].Text, c.want) {
+				t.Fatalf("+4m: %+v", msgs)
+			}
+		})
+	}
+}
