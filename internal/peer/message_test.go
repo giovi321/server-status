@@ -41,7 +41,7 @@ func TestFormatMessageDown(t *testing.T) {
 
 func TestFormatMessageVariants(t *testing.T) {
 	t0 := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
-	berlin, err := time.LoadLocation("Europe/Berlin")
+	tokyo, err := time.LoadLocation("Asia/Tokyo")
 	if err != nil {
 		t.Skip("no tzdata")
 	}
@@ -66,9 +66,9 @@ func TestFormatMessageVariants(t *testing.T) {
 			name:  "down single",
 			m:     Message{Event: "home-20260110T1150Z", Target: "home", Severity: SeverityPage, Kind: "problem"},
 			v:     Verdict{Target: "home", Kind: VerdictDownSingle, Since: t0.Add(-10 * time.Minute), Down: []string{"observer-a"}, Unreachable: []string{"observer-b"}},
-			loc:   berlin,
+			loc:   tokyo,
 			first: "Off-site watch: home down, seen by one observer",
-			has:   []string{"Since 12:50 CET (10 min)", "Down: observer-a"},
+			has:   []string{"Since 20:50 JST (10 min)", "Down: observer-a"},
 			lacks: []string{"observer-b still reaches", "Up:"},
 		},
 		{
