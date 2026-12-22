@@ -15,7 +15,7 @@ Everything on this page is off by default. Without `peers.enabled: true` the age
 | Target | `peers.targets` | What the observers judge up or down: a site (several probes through different parts of its path) or a service such as the monitoring core |
 | Site agent | `peers.enabled: true`, `observer: false` | Runs inside the watched site. Probes the observers and publishes the result as metrics, so a path problem seen from the site shows up in [Panopticon](../panopticon/) or Home Assistant. Does not take part in the vote or the sending |
 
-Each observer is also a target of the other observers, under its own name.
+Each observer is also a target of the other observers, under its own name. The names `controls` and those of other targets and observers are not available: names are unique, ignoring case, and `controls` is reserved.
 
 The examples on this page use two observers, `observer-a` (a VPS with a public address) and `observer-b` (behind NAT), watching a site called `home` and a monitoring core called `panopticon`.
 
@@ -85,7 +85,7 @@ Every observer computes the same verdict from the same views. The table applies 
 | All see the target down (two or more) | Down | One page at once |
 | Some down, some up | Path problem between the observers that see it down and the target | One notice after 15 minutes |
 | One down, the other abstains or is unreachable | Down, seen by one observer | One page after 5 minutes, labelled "seen by one observer" |
-| All abstain | Observers cut off | Nothing can be sent. Each observer logs it, and sends one late report when its checks work again after at least 5 minutes |
+| All abstain | Observers cut off | Nothing can be sent. Each observer records it, and sends one late report when its checks work again, if it was cut off for at least 5 minutes |
 
 With two observers a one-to-one split is always a path problem, never "down". A lone counting observer pages only labelled as seen by one observer.
 
@@ -96,7 +96,7 @@ The `alert` field of a target decides when its messages go out:
 
 ## One sender
 
-Observers are ranked in `peers.rank`, the same order on every observer. For each event the first counting observer in the order sends. The next observer waits 2 minutes per higher-ranked counting observer, and sends only if no higher-ranked observer has published a sent record for that event in its view. A recovery follows the same rule, and is sent only after a problem message for that episode was sent. Each message carries an event id, and the views carry the last 20 messages sent, so a restart does not resend.
+Observers are ranked in `peers.rank`, the same order on every observer. For each event the first counting observer in the order sends. The next observer waits 2 minutes per higher-ranked counting observer, and sends only if no other observer has published a matching sent record for that event in its view. A recovery follows the same rule, and is sent only after a problem message for that episode was sent. Each message carries an event id, and the views carry the last 20 messages sent, so a restart does not resend.
 
 ## Messages
 
@@ -104,21 +104,21 @@ Messages go to the Telegram bot API with the prefix `Off-site watch:`, so they r
 
 | Case | First line |
 |------|-----------|
-| Down, all counting observers agree | `Off-site watch: home down` (with `, panopticon up` style suffixes when the targets listed in `after` are up) |
+| Down, all counting observers agree | `Off-site watch: panopticon down, home up` (the targets named in the target's `after` list, when all are up, follow the target; `Off-site watch: home down` for a target with no `after`) |
 | Down, seen by one observer | `Off-site watch: home down, seen by one observer` |
 | Path problem | `Off-site watch: path problem to home` |
 | Recovery | `Off-site watch: home back up after 17 min` |
 | Late report | `Off-site watch: observer-b was cut off from 03:10 UTC to 03:22 UTC, its checks did not count` |
 | Test | `Off-site watch: test from observer-a` |
 
-Durations read `17 min`, `1 h` or `1 h 5 min`. The following lines give the start time and how long ago, which observers see it down and up, what each observer can still reach, and the event id. Example:
+Durations read `17 min`, `1 h` or `1 h 5 min`. Times are in the host's local time zone. The following lines give the start time and how long ago, which observers see it down and up, what each observer can still reach, and the event id. Example:
 
 ```text
 Off-site watch: home down
 Since 03:10 UTC (6 min)
 Down: observer-a, observer-b
-observer-a still reaches: controls
-observer-b still reaches: controls
+observer-a still reaches: observer-b, controls
+observer-b still reaches: observer-a, controls
 Event home-20261222T0310Z
 ```
 
@@ -171,7 +171,7 @@ Keep the mesh secret and the Telegram token out of the config file: write `${VAR
 
 ### Dry run
 
-With `dry_run: true` the agent does everything except send: probes, views, verdicts and the sender election run, and each message that would go out is written to the log instead. A new observer should run in dry run for a few days. `server-status peers test-message` sends a real test message even in dry run, so the bot and chat id can be checked on their own.
+With `dry_run: true` the agent does everything except send: probes, views, verdicts and the sender election run, and each message that would go out is written to the log once instead. Dry-run sends are kept out of the published view, so a dry-run observer never suppresses a live one. A new observer should run in dry run for a few days. `server-status peers test-message` sends a real test message even in dry run, so the bot and chat id can be checked on their own.
 
 ### Resolvers and connect
 
@@ -193,14 +193,15 @@ The swap is one request: `POST /peer/v1/swap` with the sender's view as the body
 | `X-Peer-Time` | Unix time in seconds when the message was signed |
 | `X-Peer-Signature` | `v1=` followed by the hex of `HMAC-SHA256(key, "<unix>\n" + body)`, with `<unix>` exactly as sent in `X-Peer-Time` |
 
-A message is accepted only when its time is within 120 seconds of the receiver's clock and the signature matches the current secret or, during rotation, `previous_secret`. Keep clocks within that window (NTP). Errors name the cause (missing header, outside window, mismatch) and never include key material.
+A message is accepted only when its time is within 120 seconds of the receiver's clock and the signature matches the current secret or, during rotation, `previous_secret`. Keep clocks within that window (NTP). The receiver logs the cause (missing header, outside window, mismatch) without key material, and the peer gets a bare 401.
 
 ### Rotating the secret
 
-1. On every observer set the new value as `secret` and the old one as `previous_secret`, then restart each agent. Each observer now signs with the new key and accepts both
-2. When every observer runs the new key, remove `previous_secret`
+1. Everywhere set `secret` to the old value and `previous_secret` to the new one, then restart each agent, in any order. Signing still uses the old key, and every observer now accepts both
+2. Everywhere set `secret` to the new value and `previous_secret` to the old one, then restart each agent, in any order. Signing now uses the new key, and every observer still accepts both
+3. Remove `previous_secret` everywhere
 
-`previous_secret` is used for verification only, never for signing, so the order of restarts does not matter.
+An observer signs only with `secret` and verifies with both keys, so a mix of observers on either side of a step still understand each other, and the mesh never has a moment where signatures fail.
 
 ## Commands
 

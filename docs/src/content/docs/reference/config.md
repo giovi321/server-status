@@ -232,7 +232,7 @@ An observer with `peers.secret` missing, no `controls`, or no Telegram settings 
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `name` | string | (required) | The other observer's name. Unique among observers and different from this host's name |
+| `name` | string | (required) | The other observer's name. No `/`, `+`, `#` or whitespace. Unique among observers, ignoring case, and different from this host's name. `controls` is reserved |
 | `url` | string | (none) | `http://` or `https://` URL of its listener. Set: this host dials it once per cycle. Empty: it dials this host |
 | `probe` | probe | (none) | Only on a host that is not an observer: a probe that tells whether the observer is reachable |
 
@@ -240,7 +240,7 @@ An observer with `peers.secret` missing, no `controls`, or no Telegram settings 
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `name` | string | (required) | Lower case letters, digits and `-`, starting with a letter or digit. Unique among targets and observers |
+| `name` | string | (required) | Lower case letters, digits and `-`, starting with a letter or digit. Unique among targets and observers. `controls` is reserved |
 | `after` | list | (none) | Targets that must be up for this one to be judged. Each must be listed earlier in `targets` |
 | `alert` | string | `fallback` | `always` or `fallback` |
 | `probes` | list | (required) | At least one probe. The target is down when all fail |
