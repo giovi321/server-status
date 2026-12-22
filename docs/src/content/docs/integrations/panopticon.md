@@ -19,6 +19,7 @@ Everything on this page is off by default. Without a `panopticon` section in the
 | Config | `<base>/<node>/panopticon/config` | yes | Show the agent's effective config, secrets removed, and warn when the file on disk no longer matches what the agent loaded |
 | SMART self-tests | `<base>/<node>/panopticon/smart/result/<component>`, `.../smart/event`, `.../smart/state` | result and state yes, event no | Show scheduled self-test results per disk, the run in progress and the next run. Only with `smart_tests.enabled` |
 | Kernel log items | `<base>/<node>/<disk component>/ata_link_errors_recent`, `.../ata_disabled_recent`, `<base>/<node>/kernel_log/readable` | as `retain` | Raise on ATA link errors and dropped disks within the window, titled from the item's `title` attribute, and on an unreadable kernel log. See [Kernel log](../../metrics/reference/#kernel-log-per-disk-sub-device) |
+| Peer watch items | `<base>/<node>/peer/<name>/reachable`, `.../since`, `.../verdict`, `<base>/<node>/peer/controls` | as `retain` | Show off-site observer views of a site as items like any other metric, with no Panopticon change. See [Peer watch](../peer-watch/) |
 | Refresh on demand | `<base>/<node>/cmd/refresh` (existing) | no | Ask for a fresh snapshot during triage or to confirm a recovery |
 | Issue detail | `.../attributes` (existing) | as `retain` | Show which units failed, which containers are listed, and so on |
 

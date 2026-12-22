@@ -70,6 +70,7 @@ On top of that:
 - **Self-update.** A Home Assistant button (or a control command) pulls the latest release, verifies its checksum, and swaps the binary atomically.
 - **Control surface.** Refresh, restart, and update over HTTP or MQTT, plus a read-only HTTP snapshot endpoint.
 - **Panopticon agent.** An opt-in `panopticon` config section makes the agent report to the [Panopticon](https://giovi321.github.io/server-status/integrations/panopticon/) monitoring core: a retained manifest, start and shutdown events, a retained container inventory, a retained storage topology (disks, md arrays, ZFS pools, mounts; `server-status storage` prints it) and a `maintenance on|off` command. Off by default; Home Assistant users see no change.
+- **Peer watch.** Off-site observers watch a site and each other, agree before alerting, and send Telegram messages directly when the site's own alerting is dark. Off by default; see [Peer watch](https://giovi321.github.io/server-status/integrations/peer-watch/).
 - **Reliability.** Per-collector timeouts and panic isolation, a systemd sd_notify watchdog, and a `--purge` uninstall that removes the host from Home Assistant cleanly.
 
 ## How it works

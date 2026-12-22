@@ -231,6 +231,19 @@ One host-level metric counts the monitored configs:
 |-----|------|------|------|----------|-------|
 | `rsnapshot_configs` | Rsnapshot configs | | sensor | diagnostic | number of monitored config files |
 
+## Peer watch
+
+Published by hosts with `peers.enabled`. Component `peer`, named Peer watch, so the metrics form one sub-device. The first part of a key is a target name from `peers.targets` or an observer name, so a topic reads `<base>/<node>/peer/home/reachable`.
+
+| key | name | unit | kind | category | notes |
+|-----|------|------|------|----------|-------|
+| `<target or observer>/reachable` | `<name> reachable` | | binary_sensor | primary | `ON` when this host reaches the target, `OFF` after 3 consecutive failed cycles. Not published while the state is unknown |
+| `<target or observer>/since` | `<name> since` | | text | diagnostic | RFC 3339 UTC time the current state began. Empty while unknown |
+| `<target or observer>/verdict` | `<name> verdict` | | text | diagnostic | Observers only: the agreed verdict for that observer as a target, one of `up`, `down`, `down_single`, `path`, `cut_off`, `unknown` |
+| `controls` | Controls | | binary_sensor | diagnostic | `ON` when at least one control probe answers. `OFF` means this observer abstains |
+
+The values are this host's own view. The agreed verdict across observers is in the messages and in `verdict`.
+
 ## Agent
 
 | key | name | unit | kind | category | notes |

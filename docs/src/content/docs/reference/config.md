@@ -23,6 +23,7 @@ The config is a single YAML file passed with `-c`. Any `${VAR}` is expanded from
 | `smart_tests` | object | off | Scheduled SMART self-tests (see below) |
 | `kernel_log` | object | on, window `1h` | ATA link errors from the kernel log (see below) |
 | `systemd` | object | no exclusions | Failed-unit count exclusions (see below) |
+| `peers` | object | off | Peer watch: off-site observers that agree before alerting and send Telegram messages directly. See [Peers](#peers) and [Peer watch](../../integrations/peer-watch/) |
 | `panopticon` | object | off | Opt-in agent contract for the Panopticon monitoring core: `enabled`, `kind`, `address`, `tags`, `doc`, `container_labels`. See [Panopticon integration](../../integrations/panopticon/) |
 
 ## Sinks
@@ -180,6 +181,93 @@ Do not use a pattern that also matches an alert handler unit. For example `backu
 :::
 
 The setting is published in the `config` topic as `systemd`.
+
+## Peers
+
+Peer watch: hosts that watch a site and each other from outside, agree before alerting, and send Telegram messages directly. Off unless `peers.enabled` is `true`; the other keys are validated only when it is. Concepts, the agreement table and setup are on [Peer watch](../../integrations/peer-watch/).
+
+```yaml
+peers:
+  enabled: true
+  observer: true
+  name: observer-a
+  rank: [observer-a, observer-b]
+  listen: 198.51.100.1:9480
+  secret: ${PEER_SECRET}
+  telegram:
+    token: ${PEER_TELEGRAM_TOKEN}
+    chat_id: ${PEER_TELEGRAM_CHAT}
+  controls:
+    - {type: tcp, address: "192.0.2.53:443"}
+  observers:
+    - name: observer-b
+  targets:
+    - name: home
+      alert: always
+      probes:
+        - {type: tcp, address: "203.0.113.10:443"}
+```
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | `false` | Switches peer watch on |
+| `observer` | bool | `false` | This host is an observer: it votes and sends messages. Without it the host only probes and publishes metrics |
+| `name` | string | `node` | This host's name in views and messages. Must not be empty or contain `/`, `+`, `#` or whitespace |
+| `interval` | duration | `60s` | Probe and exchange cycle. Between `15s` and `5m` |
+| `dry_run` | bool | `false` | Log the messages instead of sending them |
+| `rank` | list | (none) | Observer names in sending order, the same on every observer. An observer must list its own name, every name must be this observer or a configured observer, and none may repeat |
+| `listen` | string | (none) | `ip:port` of the view listener. A specific IP address, no wildcard and no host name. Empty: this host does not listen |
+| `secret` | string | (none) | Mesh signing key, at least 32 bytes. Required for an observer. Use `${VAR}` |
+| `previous_secret` | string | (none) | Old key, accepted for verification only, during rotation. At least 32 bytes when set |
+| `resolvers` | list | system | DNS servers as `ip:port` (specific IP, no wildcard) used by probes and the Telegram client |
+| `panopticon_target` | string | (none) | Name of a target. While it is up, `fallback` targets and all path notices are held back. Must name a configured target |
+| `controls` | list of probes | (none) | Probes to places that always answer. An observer needs at least one |
+| `observers` | list | (none) | The other observers (below) |
+| `targets` | list | (none) | What to judge (below) |
+| `telegram` | object | (none) | The bot (below). An observer that is not in `dry_run` needs `token` and `chat_id` |
+
+An observer with `peers.secret` missing, no `controls`, or no Telegram settings outside `dry_run` fails to start with a config error.
+
+### Peers observers
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `name` | string | (required) | The other observer's name. Unique among observers and different from this host's name |
+| `url` | string | (none) | `http://` or `https://` URL of its listener. Set: this host dials it once per cycle. Empty: it dials this host |
+| `probe` | probe | (none) | Only on a host that is not an observer: a probe that tells whether the observer is reachable |
+
+### Peers targets
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `name` | string | (required) | Lower case letters, digits and `-`, starting with a letter or digit. Unique among targets and observers |
+| `after` | list | (none) | Targets that must be up for this one to be judged. Each must be listed earlier in `targets` |
+| `alert` | string | `fallback` | `always` or `fallback` |
+| `probes` | list | (required) | At least one probe. The target is down when all fail |
+
+### Peers probes
+
+Used in `controls`, `targets[].probes` and `observers[].probe`.
+
+| Field | Type | Default | Applies to | Description |
+|-------|------|---------|-----------|-------------|
+| `name` | string | derived | all | Label in logs |
+| `type` | string | (required) | all | `tcp`, `http` or `wg_handshake` |
+| `address` | string | (required) | tcp | `host:port`, port 1 to 65535 |
+| `url` | string | (required) | http | `http://` or `https://` URL |
+| `connect` | string | (none) | http | `ip:port` dialled instead of the URL's host. The URL host is kept for TLS and the `Host` header, so no DNS lookup is needed |
+| `expect` | string | `any` | http | `any` (a response below 500) or `2xx` |
+| `interface` | string | (required) | wg_handshake | WireGuard interface name, read with `wg show` |
+| `peer_key` | string | (required) | wg_handshake | The peer's public key |
+| `max_age` | duration | `4m` | wg_handshake | Largest accepted age of the latest handshake. Must be positive |
+
+### Peers telegram
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `token` | string | (none) | Bot token. Use `${VAR}` |
+| `chat_id` | string | (none) | Chat that receives the messages |
+| `api_url` | string | `https://api.telegram.org` | Bot API base URL. Must be `http://` or `https://` |
 
 ## Full example
 
