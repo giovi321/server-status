@@ -465,3 +465,37 @@ func TestScenarioDifferentIntervalsNeverReadDown(t *testing.T) {
 		t.Fatalf("messages: %+v", s.sent)
 	}
 }
+
+func TestScenarioDifferentIntervalsHomeDownStaysDown(t *testing.T) {
+	// observer-b dials every 15s; observer-a is configured at 60s but its
+	// cycle runs a little long (one tick per 62s, quantised to observer-b's
+	// steps), so its view is sometimes 75s old while observer-b's stale cutoff
+	// is 45s. Home is down for both from minute 1. observer-b must reach
+	// "down" once observer-a's down view arrives and never fall back to
+	// down_single because observer-a's unchanged view went stale.
+	s := newScenario(t, scScript{intervalB: 15 * time.Second, probeFails: homeDownBoth})
+	nextA := 0
+	firstDown := -1
+	for sec := 0; sec <= 900; sec += 15 {
+		s.clock.set(engT0.Add(time.Duration(sec) * time.Second))
+		s.b.Tick(context.Background())
+		m, _ := findMetric(s.b.Metrics(), "home", "verdict")
+		switch {
+		case m.Value == string(VerdictDownSingle):
+			t.Fatalf("observer-b home verdict down_single at %ds", sec)
+		case m.Value == string(VerdictDown) && firstDown < 0:
+			firstDown = sec
+		case firstDown >= 0 && m.Value != string(VerdictDown) && sec < 20*60:
+			t.Fatalf("observer-b home verdict %v at %ds after down at %ds", m.Value, sec, firstDown)
+		}
+		if sec >= nextA {
+			s.engineA().Tick(context.Background())
+			nextA += 62
+		}
+	}
+	// observer-a ticks at 75s, 135s, 195s: down at 195s, seen by observer-b
+	// at its next step.
+	if firstDown != 210 {
+		t.Fatalf("observer-b first down at %ds, want 210s", firstDown)
+	}
+}

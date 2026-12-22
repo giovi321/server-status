@@ -578,3 +578,31 @@ func TestSwapRejectsWrongObserver(t *testing.T) {
 		}
 	}
 }
+
+func TestAcceptEqualAtRefreshesReceipt(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		back time.Duration
+		want VerdictKind
+	}{{"equal refreshes", 0, VerdictPath}, {"older does not", time.Second, VerdictUp}} {
+		t.Run(c.name, func(t *testing.T) {
+			clock := &fakeClock{t: engT0}
+			ps := newProbeSet()
+			cfg := engCfg("observer-a", config.PeerObserver{Name: "observer-b"})
+			cfg.Interval = 15 * time.Second // stale after 45s
+			e, err := New(cfg, "node1", t.TempDir(), Deps{Now: clock.now, Probe: ps.factory,
+				Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			e.Accept(remoteDown(engT0), engT0)
+			later := engT0.Add(50 * time.Second)
+			clock.set(later)
+			e.Accept(remoteDown(engT0.Add(-c.back)), later)
+			e.Tick(context.Background())
+			if m, _ := findMetric(e.Metrics(), "home", "verdict"); m.Value != string(c.want) {
+				t.Fatalf("home verdict %+v, want %s", m, c.want)
+			}
+		})
+	}
+}

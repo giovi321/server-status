@@ -204,17 +204,14 @@ func (e *Engine) isObserver(name string) bool {
 
 // Accept takes a view another observer pushed (received at at) and returns
 // this observer's current view. Any valid request from a configured observer
-// counts as reaching it; the view is stored only when it is newer than the one
-// held, so a view that is not newer never replaces it. Replay protection is the
-// signature window.
+// counts as reaching it; the view is kept as hold describes. Replay protection
+// is the signature window.
 func (e *Engine) Accept(remote View, at time.Time) View {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if remote.Observer != e.cfg.Name && e.isObserver(remote.Observer) {
 		e.reached[remote.Observer] = true
-		if prev, ok := e.received[remote.Observer]; !ok || remote.At.After(prev.View.At) {
-			e.received[remote.Observer] = Received{View: remote, At: at}
-		}
+		e.hold(remote.Observer, remote, at)
 	}
 	return e.own
 }
@@ -291,11 +288,25 @@ func (e *Engine) applyProbes(now time.Time, results map[string][]ProbeResult, co
 	return e.own
 }
 
+// hold keeps v from observer o, received at at: a newer view replaces the held
+// one; a view with the same At only refreshes the receipt time, since it was
+// just received; an older view changes nothing. Caller holds mu.
+func (e *Engine) hold(o string, v View, at time.Time) {
+	prev, ok := e.received[o]
+	switch {
+	case !ok || v.At.After(prev.View.At):
+		e.received[o] = Received{View: v, At: at}
+	case v.At.Equal(prev.View.At):
+		prev.At = at
+		e.received[o] = prev
+	}
+}
+
 // applySwaps counts a dialled observer as reached on any valid, signed and
-// correctly named reply, and stores the reply's view only when it is newer
-// than the one held. Peers on different intervals, or a clock stepped back,
-// send views that are not newer; they still prove the peer answers. Replay
-// protection is the signature window.
+// correctly named reply, and keeps the reply's view as hold describes. Peers
+// on different intervals, or a clock stepped back, send views that are not
+// newer; they still prove the peer answers. Replay protection is the
+// signature window.
 func (e *Engine) applySwaps(now time.Time, swaps []swapResult, controls bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -304,8 +315,8 @@ func (e *Engine) applySwaps(now time.Time, swaps []swapResult, controls bool) {
 		dialled[s.name] = []ProbeResult{{Name: "swap", OK: s.err == nil}}
 		if s.err != nil {
 			e.d.Logf("peer: swap with %s: %v", s.name, s.err)
-		} else if prev, held := e.received[s.name]; !held || s.view.At.After(prev.View.At) {
-			e.received[s.name] = Received{View: s.view, At: s.at}
+		} else {
+			e.hold(s.name, s.view, s.at)
 		}
 	}
 	e.statuses = e.tracker.Update(now, dialled)
