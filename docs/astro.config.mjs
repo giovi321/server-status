@@ -81,7 +81,10 @@ export default defineConfig({
         },
         {
           label: 'Integrations',
-          items: [{ label: 'Panopticon', link: '/integrations/panopticon/' }],
+          items: [
+            { label: 'Panopticon', link: '/integrations/panopticon/' },
+            { label: 'Peer watch', link: '/integrations/peer-watch/' },
+          ],
         },
         {
           label: 'Reliability',

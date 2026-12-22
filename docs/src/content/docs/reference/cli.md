@@ -14,7 +14,7 @@ server-status is invoked as `server-status [flags]`. Every mode except `--versio
 | `--purge` | `false` | Connect and clear this host's retained MQTT discovery (removing it from Home Assistant), then exit |
 | `--version` | `false` | Print the build version and exit |
 
-`maintenance`, `smart-tests` and `storage` read the systemd environment file `/etc/server-status/server-status.env` for variables that are not already set, before the config expands its `${VAR}` references. A set variable is never overridden and no value is printed. An absent or unreadable file is ignored, so as a non-root user export the variables yourself (`set -a; . /etc/server-status/server-status.env; set +a`). The config path is still needed: `server-status -c /etc/server-status/config.yaml smart-tests plan`.
+`maintenance`, `smart-tests`, `storage` and `peers` read the systemd environment file `/etc/server-status/server-status.env` for variables that are not already set, before the config expands its `${VAR}` references. A set variable is never overridden and no value is printed. An absent or unreadable file is ignored, so as a non-root user export the variables yourself (`set -a; . /etc/server-status/server-status.env; set +a`). The config path is still needed: `server-status -c /etc/server-status/config.yaml smart-tests plan`.
 
 One subcommand follows the flags:
 
@@ -27,6 +27,8 @@ One subcommand follows the flags:
 | `smart-tests run [--disk sda]... [--short]` | Send `smart-test-run` to the running agent over MQTT. `--disk` is repeatable; `--short` runs a short test instead of the configured type. Refuses when `smart_tests` is not enabled |
 | `smart-tests abort` | Send `smart-test-abort` to the running agent |
 | `storage` | Print the storage topology (disks, arrays, ZFS, mounts) as JSON and exit. Needs `lsblk`, not the `panopticon` section, and never publishes. See [Panopticon integration](../../integrations/panopticon/#the-storage-command) |
+| `peers status` | Run one peer cycle in dry run with a throwaway ledger, without sending any message, and print this host's own view as indented JSON (on a backup, with `primary_up`). Fails with `peers not enabled` when `peers.enabled` is off. See [Peer watch](../../integrations/peer-watch/#commands) |
+| `peers test-message` | Send `Off-site watch: test from <name>` through Telegram, even with `dry_run`, and print `sent` or the error. Needs the Telegram settings |
 
 `smart-tests run` and `abort` publish non-retained to `<base>/<node>/cmd/<command>` on every MQTT sink, on their own connection (client id `server-status-<node>-cli`), like `maintenance`. They do not wait for the answer, which arrives on `.../cmd/<command>/result`.
 

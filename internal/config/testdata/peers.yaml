@@ -1,0 +1,36 @@
+node: observer-b
+peers:
+  enabled: true
+  observer: true
+  role: backup
+  primary_probe:
+    name: primary-web
+    type: tcp
+    address: 203.0.113.10:443
+  resolvers: [192.0.2.53:53]
+  panopticon_target: panopticon
+  controls:
+    - name: control-1
+      type: tcp
+      address: 198.51.100.1:443
+  targets:
+    - name: home
+      probes:
+        - name: tunnel
+          type: wg_handshake
+          interface: wg0
+          peer_key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+        - name: web
+          type: http
+          url: https://home.example.org/
+          connect: 192.0.2.30:443
+    - name: panopticon
+      alert: always
+      after: [home]
+      probes:
+        - name: api
+          type: http
+          url: http://192.0.2.40:8080/health
+  telegram:
+    token: ${TEST_PEER_TOKEN}
+    chat_id: "-100123"
