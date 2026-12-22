@@ -122,7 +122,7 @@ Several configs may log to one file. A run block belongs to the config its `star
 
 ## Run statistics
 
-When a wrapper records each run, the collector publishes duration, exit code and sizes. The contract, as written by `common/rsnapshot_state.sh` in `a deploy repo`:
+When a wrapper records each run, the collector publishes duration, exit code and sizes. The contract, as written by the wrapper script:
 
 - `/var/lib/rsnapshot-status/<conf name>.<interval>.json` after every run, where `<conf name>` is the conf basename without `.conf`
 - `/var/lib/rsnapshot-status/<conf name>.last-sync.json` only after a run of the lowest interval that exited 0 or 2 and printed rsync `--stats`, so a failed run never replaces the last good sizes

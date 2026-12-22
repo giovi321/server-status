@@ -11,7 +11,7 @@ import (
 	"github.com/giovi321/server-status/internal/ha"
 )
 
-// The patterns of deploy scripts common/ata-errors-summary.sh.
+// The patterns of a host-side ATA error summary script.
 var (
 	ataExceptionRe = regexp.MustCompile(`^(ata[0-9]+)(?:\.[0-9]+)?: exception`)
 	ataResetRe     = regexp.MustCompile(`^(ata[0-9]+): hard resetting link`)

@@ -1,5 +1,5 @@
-// rsnapshot per-run state files: written by the deploy scripts wrapper
-// (common/rsnapshot_state.sh) after every run, read here. Sizes come from
+// rsnapshot per-run state files: written by an rsnapshot wrapper script
+// after every run, read here. Sizes come from
 // rsync --stats, so nothing in this path walks a snapshot tree.
 
 package collector
