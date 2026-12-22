@@ -60,8 +60,9 @@ type Engine struct {
 	mu       sync.Mutex
 	tracker  *Tracker
 	alerter  *Alerter
-	received map[string]Received // other observers' views, by configured name
-	reached  map[string]bool     // observers whose view Accept took since the previous tick
+	received map[string]Received  // other observers' views, by configured name
+	firstAt  map[string]time.Time // when the held view's At was first received, by observer
+	reached  map[string]bool      // observers whose view Accept took since the previous tick
 	statuses map[string]TargetStatus
 	controls bool
 	own      View
@@ -112,6 +113,7 @@ func New(cfg config.PeersConfig, node, stateDir string, d Deps) (*Engine, error)
 		d:        d,
 		always:   map[string]bool{},
 		received: map[string]Received{},
+		firstAt:  map[string]time.Time{},
 		reached:  map[string]bool{},
 	}
 	add := func(name string, ps []config.PeerProbe) error {
@@ -288,15 +290,31 @@ func (e *Engine) applyProbes(now time.Time, results map[string][]ProbeResult, co
 	return e.own
 }
 
+// refreshCap is how long after an unchanged view first arrived its receipt
+// time may still be refreshed: a peer whose view stops moving goes stale.
+func (e *Engine) refreshCap() time.Duration {
+	return staleAfter*e.cfg.Interval + 5*time.Minute
+}
+
 // hold keeps v from observer o, received at at: a newer view replaces the held
 // one; a view with the same At only refreshes the receipt time, since it was
-// just received; an older view changes nothing. Caller holds mu.
+// just received, until refreshCap has passed since that At first arrived; an
+// older view changes nothing. Caller holds mu.
 func (e *Engine) hold(o string, v View, at time.Time) {
 	prev, ok := e.received[o]
 	switch {
 	case !ok || v.At.After(prev.View.At):
 		e.received[o] = Received{View: v, At: at}
+		e.firstAt[o] = at
 	case v.At.Equal(prev.View.At):
+		first, ok := e.firstAt[o]
+		if !ok {
+			first = prev.At
+			e.firstAt[o] = first
+		}
+		if at.Sub(first) > e.refreshCap() {
+			return
+		}
 		prev.At = at
 		e.received[o] = prev
 	}

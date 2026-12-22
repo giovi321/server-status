@@ -606,3 +606,42 @@ func TestAcceptEqualAtRefreshesReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestAcceptEqualAtRefreshCapped(t *testing.T) {
+	// interval 15s: stale after 45s; an unchanged view refreshes its receipt
+	// for at most 3*15s + 5m = 5m45s after it first arrived.
+	clock := &fakeClock{t: engT0}
+	ps := newProbeSet()
+	cfg := engCfg("observer-a", config.PeerObserver{Name: "observer-b"})
+	cfg.Interval = 15 * time.Second
+	e, err := New(cfg, "node1", t.TempDir(), Deps{Now: clock.now, Probe: ps.factory,
+		Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	e.Accept(remoteDown(engT0), engT0)
+	for _, c := range []struct {
+		at   time.Duration
+		want VerdictKind
+	}{
+		{5 * time.Minute, VerdictPath},                // inside the cap: refreshed
+		{5*time.Minute + 45*time.Second, VerdictPath}, // at the cap: refreshed
+		{7 * time.Minute, VerdictUp},                  // past the cap: not refreshed, the view is stale
+	} {
+		now := engT0.Add(c.at)
+		clock.set(now)
+		e.Accept(remoteDown(engT0), now)
+		e.Tick(context.Background())
+		if m, _ := findMetric(e.Metrics(), "home", "verdict"); m.Value != string(c.want) {
+			t.Fatalf("at +%v: home verdict %+v, want %s", c.at, m, c.want)
+		}
+	}
+	// A newer view is taken again and starts a new cap.
+	now := engT0.Add(8 * time.Minute)
+	clock.set(now)
+	e.Accept(remoteDown(now), now)
+	e.Tick(context.Background())
+	if m, _ := findMetric(e.Metrics(), "home", "verdict"); m.Value != string(VerdictPath) {
+		t.Fatalf("newer view: home verdict %+v", m)
+	}
+}
