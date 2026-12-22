@@ -109,6 +109,20 @@ func main() {
 		return
 	}
 
+	// The peer mesh runs only in the long-lived agent, not for -once or
+	// -purge. It starts before the sinks connect: an observer's sinks may sit
+	// inside the site it watches, and the watch must not wait for them.
+	peersOn := false
+	if !*once && !*purge {
+		eng, err := startPeers(ctx, cfg, dev.Node)
+		if err != nil {
+			log.Printf("peers disabled: %v", err)
+		} else if eng != nil {
+			cols = append(cols, eng.Collector())
+			peersOn = true
+		}
+	}
+
 	refreshCh := make(chan struct{}, 1)
 	disp := command.New()
 	disp.Register("refresh", func(context.Context) command.Result {
@@ -205,10 +219,14 @@ func main() {
 		}
 	}
 
+	// sinks holds the connected sinks; one that fails its first connect joins
+	// later from a background retry.
+	sinks := &sinkSet{}
+
 	// Scheduled SMART self-tests (off unless smart_tests.enabled). They run
 	// without Panopticon; the topics and the maintenance check need it.
 	var smartPub *smarttest.Publisher
-	smartOut := &smartTransport{}
+	smartOut := &smartTransport{sinks: sinks}
 	var smartMaint *smarttest.MaintenanceState
 	if cfg.SmartTests.Enabled && !*dump {
 		if smartCol == nil {
@@ -221,7 +239,7 @@ func main() {
 		}
 	}
 
-	var sinks []sink.Sink
+	var configured []sink.Sink
 	for _, sc := range cfg.Sinks {
 		switch sc.Type {
 		case "mqtt":
@@ -245,45 +263,47 @@ func main() {
 					}
 				}
 			}
-			sinks = append(sinks, mq)
+			configured = append(configured, mq)
 		case "webhook":
-			sinks = append(sinks, sink.NewWebhook(sc))
+			configured = append(configured, sink.NewWebhook(sc))
 		default:
 			log.Printf("unknown sink type %q, skipping", sc.Type)
 		}
 	}
-	if len(sinks) == 0 {
+	if len(configured) == 0 {
 		log.Fatal("no usable sinks configured")
 	}
-	connected := sinks[:0]
-	for _, sk := range sinks {
-		if err := sk.Connect(); err != nil {
-			log.Printf("sink %T connect failed, dropping: %v", sk, err)
-			_ = sk.Close()
-			continue
+
+	// publishUpdateState pushes the update entity's state to every MQTT sink. It
+	// never touches the network: it publishes whatever the checker already knows,
+	// so the entity has an installed version from the first moment rather than
+	// sitting unknown while GitHub is queried. It runs again when a sink joins.
+	publishUpdateState := func() {
+		latest, releaseURL := "", ""
+		if rel, ok := checker.Cached(); ok {
+			latest, releaseURL = rel.Version, rel.HTMLURL
 		}
-		connected = append(connected, sk)
-	}
-	sinks = connected
-	var mqttSinks []*sink.MQTT
-	for _, sk := range sinks {
-		if mq, ok := sk.(*sink.MQTT); ok {
-			mqttSinks = append(mqttSinks, mq)
+		for _, mq := range sinks.mqtt() {
+			if err := mq.PublishAgentUpdate(version.Version, latest, releaseURL); err != nil {
+				log.Printf("agent update state: %v", err)
+			}
 		}
 	}
-	if len(sinks) == 0 {
-		log.Fatal("all sinks failed to connect")
+
+	// A sink that fails its first connect is retried in the background. With
+	// no sink connected the agent stops, unless the peer watch runs.
+	if err := connectSinks(ctx, sinks, configured, !*once && !*purge, peersOn, publishUpdateState); err != nil {
+		log.Fatal(err)
 	}
-	smartOut.sinks = mqttSinks
 	defer func() {
-		for _, sk := range sinks {
+		for _, sk := range sinks.list() {
 			_ = sk.Close()
 		}
 	}()
 
 	if *purge {
 		snap := detect.Snapshot(ctx, dev, cols)
-		for _, sk := range sinks {
+		for _, sk := range sinks.list() {
 			if mq, ok := sk.(*sink.MQTT); ok {
 				if err := mq.Purge(snap); err != nil {
 					log.Printf("purge: %v", err)
@@ -292,16 +312,6 @@ func main() {
 		}
 		log.Print("purged retained discovery; exiting")
 		return
-	}
-
-	// The peer mesh runs only in the long-lived agent, not for -once.
-	if !*once {
-		eng, err := startPeers(ctx, cfg, dev.Node)
-		if err != nil {
-			log.Printf("peers disabled: %v", err)
-		} else if eng != nil {
-			cols = append(cols, eng.Collector())
-		}
 	}
 
 	var ctrl *control.Server
@@ -323,28 +333,11 @@ func main() {
 		}
 	}
 
-	// publishUpdateState pushes the update entity's state to every MQTT sink. It
-	// never touches the network: it publishes whatever the checker already knows,
-	// so the entity has an installed version from the first moment rather than
-	// sitting unknown while GitHub is queried.
-	publishUpdateState := func() {
-		latest, releaseURL := "", ""
-		if rel, ok := checker.Cached(); ok {
-			latest, releaseURL = rel.Version, rel.HTMLURL
-		}
-		for _, sk := range sinks {
-			if mq, ok := sk.(*sink.MQTT); ok {
-				if err := mq.PublishAgentUpdate(version.Version, latest, releaseURL); err != nil {
-					log.Printf("agent update state: %v", err)
-				}
-			}
-		}
-	}
 	publishUpdateState()
 
 	cycle := func(force bool) {
 		snap := detect.Snapshot(ctx, dev, cols)
-		for _, sk := range sinks {
+		for _, sk := range sinks.list() {
 			if err := sk.Publish(snap); err != nil {
 				log.Printf("publish: %v", err)
 			}
@@ -356,7 +349,7 @@ func main() {
 		if panoConfig != nil {
 			panoConfig.Publish = func(body []byte) error {
 				var first error
-				for _, mq := range mqttSinks {
+				for _, mq := range sinks.mqtt() {
 					if err := mq.PublishPanopticonConfig(body); err != nil && first == nil {
 						first = err
 					}
@@ -373,7 +366,7 @@ func main() {
 		if panoContainers != nil {
 			panoContainers.Publish = func(body []byte) error {
 				var first error
-				for _, mq := range mqttSinks {
+				for _, mq := range sinks.mqtt() {
 					if err := mq.PublishPanopticonContainers(body); err != nil && first == nil {
 						first = err
 					}
@@ -392,7 +385,7 @@ func main() {
 		if panoStorage != nil {
 			panoStorage.Publish = func(body []byte) error {
 				var first error
-				for _, mq := range mqttSinks {
+				for _, mq := range sinks.mqtt() {
 					if err := mq.PublishPanopticonStorage(body); err != nil && first == nil {
 						first = err
 					}
@@ -415,7 +408,7 @@ func main() {
 		if !panoOn || *once || err != nil {
 			return
 		}
-		for _, mq := range mqttSinks {
+		for _, mq := range sinks.mqtt() {
 			if err := mq.PublishPanopticonEvent(body); err != nil {
 				log.Printf("panopticon event: %v", err)
 			}
@@ -551,11 +544,11 @@ func runMaintenance(cfg config.Config, node string, args []string) error {
 }
 
 // smartTransport sends the SMART topics through every connected MQTT sink.
-type smartTransport struct{ sinks []*sink.MQTT }
+type smartTransport struct{ sinks *sinkSet }
 
 func (t *smartTransport) each(fn func(*sink.MQTT) error) error {
 	var first error
-	for _, mq := range t.sinks {
+	for _, mq := range t.sinks.mqtt() {
 		if err := fn(mq); err != nil && first == nil {
 			first = err
 		}

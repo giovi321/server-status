@@ -62,9 +62,10 @@ func startPeers(ctx context.Context, cfg config.Config, node string) (*peer.Engi
 		go eng.Run(ctx)
 		return eng, nil
 	}
-	peerLogf("listener %s: %v; retrying every %s, the engine waits for it", cfg.Peers.Listen, err, peerBindRetry)
+	every := peerBindRetry
+	peerLogf("listener %s: %v; retrying every %s, the engine waits for it", cfg.Peers.Listen, err, every)
 	go func() {
-		t := time.NewTicker(peerBindRetry)
+		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
 			select {
@@ -73,7 +74,7 @@ func startPeers(ctx context.Context, cfg config.Config, node string) (*peer.Engi
 			case <-t.C:
 			}
 			if err := l.Start(ctx); err != nil {
-				peerLogf("listener %s: %v; retrying in %s", cfg.Peers.Listen, err, peerBindRetry)
+				peerLogf("listener %s: %v; retrying in %s", cfg.Peers.Listen, err, every)
 				continue
 			}
 			peerLogf("listener %s: up, starting the engine", cfg.Peers.Listen)
