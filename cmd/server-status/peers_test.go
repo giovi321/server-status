@@ -21,23 +21,44 @@ func TestStartPeersDisabled(t *testing.T) {
 	}
 }
 
-func TestStartPeersBindFailure(t *testing.T) {
+func TestStartPeersBindRetry(t *testing.T) {
+	// The port is held at start: startPeers returns the engine, which does
+	// not tick until the retried bind succeeds after the port is released.
+	old := peerBindRetry
+	peerBindRetry = 50 * time.Millisecond
+	defer func() { peerBindRetry = old }()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
 	addr := ln.Addr().String()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cfg := config.Config{StateDir: t.TempDir()}
-	cfg.Peers = config.PeersConfig{Enabled: true, Name: "observer-a", Listen: addr, Secret: "s"}
+	cfg.Peers = config.PeersConfig{Enabled: true, Name: "observer-a", Listen: addr, Secret: "s", Interval: 60 * time.Second}
 	eng, err := startPeers(ctx, cfg, "host1")
-	if err == nil || !strings.Contains(err.Error(), addr) {
-		t.Fatalf("error: %v", err)
+	if err != nil || eng == nil {
+		t.Fatalf("startPeers: %v, %v", eng, err)
 	}
-	if eng != nil {
-		t.Fatal("engine returned with a bind error")
+	time.Sleep(200 * time.Millisecond) // several failed retries
+	if m := eng.Metrics(); len(m) != 0 {
+		t.Fatalf("engine ticked without its listener: %v", m)
+	}
+	ln.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := net.DialTimeout("tcp", addr, time.Second)
+		if err == nil && len(eng.Metrics()) > 0 {
+			c.Close()
+			break
+		}
+		if c != nil {
+			c.Close()
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("listener or engine not up after the port was released: dial %v, metrics %d", err, len(eng.Metrics()))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

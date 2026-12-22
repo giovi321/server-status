@@ -20,12 +20,19 @@ func peerLogf(format string, args ...any) {
 	log.Printf("peers: "+format, args...)
 }
 
+// peerBindRetry is how often a failed listener bind is tried again.
+var peerBindRetry = 30 * time.Second
+
 // startPeers returns nil, nil when peers is not enabled. It starts the listener
-// when peers.listen is set (a bind failure is returned, and main logs it and
-// runs without peers) and runs the engine in a goroutine until ctx ends. The
-// engine's zero Deps fields are the production defaults: system time, probes
-// with the configured resolvers and wg show, a 10s proxy-less swap client keyed
-// by the mesh secrets, and Telegram.
+// when peers.listen is set and runs the engine in a goroutine until ctx ends.
+// The engine never runs without its listener: when the bind fails (the
+// address is not up yet, or the port is still held), the failure is logged and
+// the bind is retried in the background every peerBindRetry; the engine starts
+// once it succeeds. The returned engine's collector reports nothing until then.
+// A config error is returned, and main runs without peers. The engine's zero
+// Deps fields are the production defaults: system time, probes with the
+// configured resolvers and wg show, a 10s proxy-less swap client keyed by the
+// mesh secrets, and Telegram.
 func startPeers(ctx context.Context, cfg config.Config, node string) (*peer.Engine, error) {
 	if !cfg.Peers.Enabled {
 		return nil, nil
@@ -34,24 +41,46 @@ func startPeers(ctx context.Context, cfg config.Config, node string) (*peer.Engi
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Peers.Listen != "" {
-		keys := peer.Keys{Current: []byte(cfg.Peers.Secret)}
-		if cfg.Peers.PreviousSecret != "" {
-			keys.Previous = []byte(cfg.Peers.PreviousSecret)
-		}
-		var allowed []string
-		for _, o := range cfg.Peers.Observers {
-			allowed = append(allowed, o.Name)
-		}
-		l := &peer.Listener{
-			Addr: cfg.Peers.Listen, Keys: keys, Self: eng.Name(), Allowed: allowed,
-			Accept: eng.Accept, Now: time.Now, Logf: peerLogf,
-		}
-		if err := l.Start(ctx); err != nil {
-			return nil, fmt.Errorf("peers listener %s: %w", cfg.Peers.Listen, err)
-		}
+	if cfg.Peers.Listen == "" {
+		go eng.Run(ctx)
+		return eng, nil
 	}
-	go eng.Run(ctx)
+	keys := peer.Keys{Current: []byte(cfg.Peers.Secret)}
+	if cfg.Peers.PreviousSecret != "" {
+		keys.Previous = []byte(cfg.Peers.PreviousSecret)
+	}
+	var allowed []string
+	for _, o := range cfg.Peers.Observers {
+		allowed = append(allowed, o.Name)
+	}
+	l := &peer.Listener{
+		Addr: cfg.Peers.Listen, Keys: keys, Self: eng.Name(), Allowed: allowed,
+		Accept: eng.Accept, Now: time.Now, Logf: peerLogf,
+	}
+	err = l.Start(ctx)
+	if err == nil {
+		go eng.Run(ctx)
+		return eng, nil
+	}
+	peerLogf("listener %s: %v; retrying every %s, the engine waits for it", cfg.Peers.Listen, err, peerBindRetry)
+	go func() {
+		t := time.NewTicker(peerBindRetry)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			if err := l.Start(ctx); err != nil {
+				peerLogf("listener %s: %v; retrying in %s", cfg.Peers.Listen, err, peerBindRetry)
+				continue
+			}
+			peerLogf("listener %s: up, starting the engine", cfg.Peers.Listen)
+			eng.Run(ctx)
+			return
+		}
+	}()
 	return eng, nil
 }
 
