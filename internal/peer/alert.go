@@ -211,16 +211,19 @@ func (a *Alerter) stepTarget(now time.Time, v Verdict, views map[string]Received
 // upAt is when target came back up: the latest Since among the counting
 // observers' up statuses (the verdict is up once all of them are), else now,
 // the step that first sees the verdict up. A Since outside start..now is not
-// trusted.
+// trusted and is skipped.
 func upAt(v Verdict, views map[string]Received, start, now time.Time) time.Time {
 	var t time.Time
 	for _, o := range v.Up {
 		st := views[o].View.Targets[v.Target]
-		if st.State == StateUp && st.Since.After(t) {
+		if st.State != StateUp || st.Since.Before(start) || st.Since.After(now) {
+			continue
+		}
+		if st.Since.After(t) {
 			t = st.Since
 		}
 	}
-	if t.IsZero() || t.Before(start) || t.After(now) {
+	if t.IsZero() {
 		return now
 	}
 	return t
@@ -402,9 +405,17 @@ func (a *Alerter) SelfControls(now time.Time, ok bool) []Message {
 }
 
 // MarkSent records that m went out at at, and persists the ledger.
-func (a *Alerter) MarkSent(m Message, at time.Time) error {
+func (a *Alerter) MarkSent(m Message, at time.Time) error { return a.mark(m, at, false) }
+
+// MarkDryRun records m as handled in dry run at at: the episode moves on as
+// after MarkSent, so the message is not logged twice, but the record stays in
+// the ledger and is never published in the view, so a dry-run observer never
+// suppresses a live peer.
+func (a *Alerter) MarkDryRun(m Message, at time.Time) error { return a.mark(m, at, true) }
+
+func (a *Alerter) mark(m Message, at time.Time, dry bool) error {
 	l := a.ledger
-	l.addRecord(SentRecord{Event: m.Event, Target: m.Target, Severity: m.Severity, Kind: m.Kind, At: at})
+	l.addRecord(SentRecord{Event: m.Event, Target: m.Target, Severity: m.Severity, Kind: m.Kind, At: at, DryRun: dry})
 	switch m.Kind {
 	case KindProblem:
 		if ep := l.Episodes[m.Target]; ep != nil {
@@ -426,8 +437,15 @@ func (a *Alerter) MarkSent(m Message, at time.Time) error {
 }
 
 // Records returns the last sent records, newest last, for the outgoing view.
+// Dry-run records are left out.
 func (a *Alerter) Records() []SentRecord {
-	return append([]SentRecord(nil), a.ledger.Records...)
+	out := make([]SentRecord, 0, len(a.ledger.Records))
+	for _, r := range a.ledger.Records {
+		if !r.DryRun {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // noteSent records a problem message of the episode sent at at: the first one

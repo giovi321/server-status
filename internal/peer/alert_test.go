@@ -640,3 +640,44 @@ func TestAlerterRecoveryDurationEndsWhenUp(t *testing.T) {
 		})
 	}
 }
+
+func TestAlerterUpAtSkipsSinceOutsideEpisode(t *testing.T) {
+	h := newHarness(t, "observer-a")
+	down := verdict("home", VerdictDown, at(-3), both, nil, nil)
+	up := verdict("home", VerdictUp, time.Time{}, nil, both, nil)
+	if msgs := h.step(at(0), []Verdict{down}, twoViews(at(0)), false); len(msgs) != 1 {
+		t.Fatalf("page: %+v", msgs)
+	}
+	// observer-b's clock runs far ahead: its Since is after now and is skipped,
+	// so observer-a's own Since (+1m) is the up instant.
+	views := upViews(at(2), at(1))
+	b := views["observer-b"]
+	b.View.Targets = map[string]TargetStatus{"home": {State: StateUp, Since: at(90)}}
+	views["observer-b"] = b
+	msgs := h.step(at(2), []Verdict{up}, views, false)
+	if len(msgs) != 1 || !strings.HasPrefix(msgs[0].Text, "Off-site watch: home back up after 4 min\n") {
+		t.Fatalf("recovery: %+v", msgs)
+	}
+}
+
+func TestAlerterDryRunRecordsStayLocal(t *testing.T) {
+	h := newHarness(t, "observer-a")
+	down := verdict("home", VerdictDown, at(-3), both, nil, nil)
+	msgs := h.a.Step(at(0), []Verdict{down}, twoViews(at(0)), false)
+	if len(msgs) != 1 {
+		t.Fatalf("page: %+v", msgs)
+	}
+	if err := h.a.MarkDryRun(msgs[0], at(0)); err != nil {
+		t.Fatal(err)
+	}
+	if recs := h.a.Records(); len(recs) != 0 {
+		t.Fatalf("dry-run record published: %+v", recs)
+	}
+	if again := h.a.Step(at(1), []Verdict{down}, twoViews(at(1)), false); len(again) != 0 {
+		t.Fatalf("dry-run page due again: %+v", again)
+	}
+	h2 := newHarnessAt(t, "observer-a", h.ledgerPath)
+	if len(h2.a.ledger.Records) != 1 || !h2.a.ledger.Records[0].DryRun || len(h2.a.Records()) != 0 {
+		t.Fatalf("ledger after restart: %+v", h2.a.ledger.Records)
+	}
+}

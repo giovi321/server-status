@@ -28,6 +28,7 @@ type scScript struct {
 	sendFails  func(observer string, min int) bool
 	noPanTgt   bool // no panopticon_target: panopticon never counts as up
 	restartAt  int  // rebuild observer-a from its ledger before this step (0: never)
+	dryRunA    bool // observer-a runs in dry run
 }
 
 type scSent struct {
@@ -84,6 +85,9 @@ func (s *scenario) cfg(name string, obs config.PeerObserver) config.PeersConfig 
 	c := engCfg(name, obs)
 	if s.script.noPanTgt {
 		c.PanopticonTarget = ""
+	}
+	if name == "observer-a" && s.script.dryRunA {
+		c.DryRun = true
 	}
 	return c
 }
@@ -340,5 +344,82 @@ func TestScenarioRestartMidEvent(t *testing.T) {
 	assertSent(t, s.run(26), []scSent{
 		{3, "observer-a", homePageBoth},
 		{20, "observer-a", homeRecoveryBoth},
+	})
+}
+
+func TestScenarioDryRunFirstSenderDoesNotSuppress(t *testing.T) {
+	// observer-a (rank 1) only logs; its records stay local, so observer-b,
+	// which first sees "down" at minute 4, pages after its SenderWait.
+	s := newScenario(t, scScript{probeFails: homeDownBoth, dryRunA: true})
+	assertSent(t, s.run(26), []scSent{
+		{6, "observer-b", lines(
+			"Off-site watch: home down",
+			"Since "+clk(1)+" (5 min)",
+			"Down: observer-a, observer-b",
+			"observer-a still reaches: observer-b, controls",
+			"observer-b still reaches: observer-a, controls",
+			"Event home-20260110T1201Z")},
+		{23, "observer-b", lines(
+			"Off-site watch: home back up after 19 min",
+			"Since "+clk(1)+" (19 min)",
+			"Up: observer-a, observer-b",
+			"observer-a still reaches: home, observer-b, panopticon, tunnel, controls",
+			"observer-b still reaches: home, observer-a, panopticon, tunnel, controls",
+			"Event home-20260110T1201Z-r")},
+	})
+}
+
+func TestScenarioPathNoticeRecovery(t *testing.T) {
+	// Only observer-b fails home, from minute 1 to 24: a notice at minute 18,
+	// one recovery when observer-b reaches home again at minute 25.
+	s := newScenario(t, scScript{noPanTgt: true, probeFails: func(o string, m int, probe string) bool {
+		return o == "observer-b" && homeSite(probe) && between(m, 1, 24)
+	}})
+	assertSent(t, s.run(32), []scSent{
+		{18, "observer-a", lines(
+			"Off-site watch: path problem to home",
+			"Since "+clk(1)+" (17 min)",
+			"Down: observer-b",
+			"Up: observer-a",
+			"observer-a still reaches: home, observer-b, panopticon, tunnel, controls",
+			"observer-b still reaches: observer-a, controls",
+			"Event home-20260110T1201Z")},
+		{25, "observer-a", lines(
+			"Off-site watch: home back up after 24 min",
+			"Since "+clk(1)+" (24 min)",
+			"Up: observer-a, observer-b",
+			"observer-a still reaches: home, observer-b, panopticon, tunnel, controls",
+			"observer-b still reaches: home, observer-a, panopticon, tunnel, controls",
+			"Event home-20260110T1201Z-r")},
+	})
+}
+
+func TestScenarioLoneObserverRecovery(t *testing.T) {
+	// observer-b abstains throughout; home fails for observer-a from minute 1
+	// to 14: the lone page at minute 8, one recovery at minute 15.
+	s := newScenario(t, scScript{probeFails: func(o string, m int, probe string) bool {
+		if m < 1 {
+			return false
+		}
+		if o == "observer-b" {
+			return probe == "ctl"
+		}
+		return homeSite(probe) && m <= 14
+	}})
+	assertSent(t, s.run(22), []scSent{
+		{8, "observer-a", lines(
+			"Off-site watch: home down, seen by one observer",
+			"Since "+clk(1)+" (7 min)",
+			"Down: observer-a",
+			"observer-a still reaches: observer-b, controls",
+			"observer-b still reaches: home, observer-a, panopticon, tunnel",
+			"Event home-20260110T1201Z")},
+		{15, "observer-a", lines(
+			"Off-site watch: home back up after 14 min",
+			"Since "+clk(1)+" (14 min)",
+			"Up: observer-a",
+			"observer-a still reaches: home, observer-b, panopticon, tunnel, controls",
+			"observer-b still reaches: home, observer-a, panopticon, tunnel",
+			"Event home-20260110T1201Z-r")},
 	})
 }

@@ -208,8 +208,168 @@ func TestEngineDryRunLogsInsteadOfSending(t *testing.T) {
 	if dry != 1 {
 		t.Fatalf("dry run lines: %d, log %q", dry, lines)
 	}
-	if recs := e.Collector().e.alerter.Records(); len(recs) != 1 {
-		t.Fatalf("records after dry run: %+v", recs)
+	// Recorded locally, so it never logs twice, but never published.
+	if v := e.View(); len(v.Sent) != 0 {
+		t.Fatalf("own view publishes a dry-run record: %+v", v.Sent)
+	}
+	l, err := OpenLedger(filepath.Join(e.stateDir, "peer-ledger.json"))
+	if err != nil || len(l.Records) != 1 || !l.Records[0].DryRun {
+		t.Fatalf("ledger after dry run: %+v, %v", l.Records, err)
+	}
+}
+
+// guarded runs f and reports whether it returned within two seconds; a panic
+// in f counts as returned.
+func guarded(f func()) bool {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() { _ = recover() }()
+		f()
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(2 * time.Second):
+		return false
+	}
+}
+
+func TestEngineSurvivesPanicInLockedSection(t *testing.T) {
+	ps := newProbeSet()
+	var mu sync.Mutex
+	panicked := false
+	logf := func(f string, a ...any) {
+		mu.Lock()
+		first := !panicked && strings.HasPrefix(f, "peer: swap with")
+		if first {
+			panicked = true
+		}
+		mu.Unlock()
+		if first {
+			panic("log sink broke") // inside the locked swap section
+		}
+	}
+	e, err := New(engCfg("observer-b", config.PeerObserver{Name: "observer-a", URL: "http://192.0.2.10:7700"}), "node1", t.TempDir(),
+		Deps{Probe: ps.factory, Logf: logf, Send: func(context.Context, string) error { return nil },
+			Swap: func(context.Context, string, View) (View, error) { return View{}, errors.New("swap: no route") }})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if !guarded(func() { e.Tick(context.Background()) }) {
+		t.Fatal("first Tick hung")
+	}
+	if !panicked {
+		t.Fatal("hook did not panic")
+	}
+	if !guarded(func() { e.Tick(context.Background()) }) {
+		t.Fatal("Tick hangs after a panic")
+	}
+	if !guarded(func() { e.Accept(View{V: 1, Observer: "observer-a", At: time.Now()}, time.Now()) }) {
+		t.Fatal("Accept hangs after a panic")
+	}
+	if !guarded(func() { _, _ = e.Collector().Collect(context.Background()) }) {
+		t.Fatal("Collect hangs after a panic")
+	}
+	if !guarded(func() { _ = e.View() }) {
+		t.Fatal("View hangs after a panic")
+	}
+}
+
+func TestEngineSurvivesSendPanic(t *testing.T) {
+	clock := &fakeClock{t: engT0}
+	ps := newProbeSet()
+	ps.setFail("home", true)
+	var mu sync.Mutex
+	calls := 0
+	e, err := New(engCfg("observer-a", config.PeerObserver{Name: "observer-b"}), "node1", t.TempDir(), Deps{Now: clock.now, Probe: ps.factory,
+		Send: func(context.Context, string) error {
+			mu.Lock()
+			calls++
+			n := calls
+			mu.Unlock()
+			if n == 1 {
+				panic("sender broke")
+			}
+			return nil
+		}, Logf: t.Logf})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for m := 0; m < 5; m++ {
+		now := engT0.Add(time.Duration(m) * time.Minute)
+		clock.set(now)
+		if !guarded(func() { e.Accept(remoteDown(now), now); e.Tick(context.Background()) }) {
+			t.Fatalf("minute %d hung", m)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("send calls %d, want the panicking one and one retry", calls)
+	}
+	if v := e.View(); len(v.Sent) != 1 {
+		t.Fatalf("records after retry: %+v", v.Sent)
+	}
+}
+
+func TestEngineRecoversProbeAndSwapPanics(t *testing.T) {
+	res := RunProbes(context.Background(), []Probe{&fnProbe{name: "p", fn: func(context.Context, string) error { panic("probe broke") }}})
+	if len(res) != 1 || res[0].OK || !strings.Contains(res[0].Err, "panic") {
+		t.Fatalf("panicking probe: %+v", res)
+	}
+	ps := newProbeSet()
+	var mu sync.Mutex
+	var lines []string
+	e, err := New(engCfg("observer-b", config.PeerObserver{Name: "observer-a", URL: "http://192.0.2.10:7700"}), "node1", t.TempDir(),
+		Deps{Probe: ps.factory, Send: func(context.Context, string) error { return nil },
+			Logf: func(f string, a ...any) { mu.Lock(); lines = append(lines, fmt.Sprintf(f, a...)); mu.Unlock() },
+			Swap: func(context.Context, string, View) (View, error) { panic("swap broke") }})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	e.Tick(context.Background()) // must not panic
+	mu.Lock()
+	defer mu.Unlock()
+	if len(lines) != 1 || !strings.Contains(lines[0], "panic") {
+		t.Fatalf("log: %q", lines)
+	}
+}
+
+func TestReplayedSwapReplyDoesNotKeepPeerUp(t *testing.T) {
+	clock := &fakeClock{t: engT0}
+	ps := newProbeSet()
+	same := View{V: 1, Observer: "observer-a", At: engT0, Controls: true, Targets: map[string]TargetStatus{}}
+	e, err := New(engCfg("observer-b", config.PeerObserver{Name: "observer-a", URL: "http://192.0.2.10:7700"}), "node1", t.TempDir(),
+		Deps{Now: clock.now, Probe: ps.factory, Send: func(context.Context, string) error { return nil }, Logf: t.Logf,
+			Swap: func(context.Context, string, View) (View, error) { return same, nil }})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for m := 0; m <= 3; m++ {
+		clock.set(engT0.Add(time.Duration(m) * time.Minute))
+		e.Tick(context.Background())
+	}
+	if m, ok := findMetric(e.Metrics(), "observer-a", "reachable"); !ok || m.Value != false {
+		t.Fatalf("observer-a after three replayed replies: %+v (found %v)", m, ok)
+	}
+}
+
+func TestEngineViewIsACopy(t *testing.T) {
+	ps := newProbeSet()
+	e, err := New(engCfg("observer-a", config.PeerObserver{Name: "observer-b"}), "node1", t.TempDir(),
+		Deps{Probe: ps.factory, Send: func(context.Context, string) error { return nil }, Logf: t.Logf})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	e.Tick(context.Background())
+	v := e.View()
+	if v.Observer != "observer-a" || !v.Controls || v.Targets["home"].State != StateUp {
+		t.Fatalf("view: %+v", v)
+	}
+	v.Targets["home"] = TargetStatus{State: StateDown}
+	if e.View().Targets["home"].State != StateUp {
+		t.Fatal("View shares its Targets map with the engine")
 	}
 }
 

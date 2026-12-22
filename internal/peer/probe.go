@@ -98,9 +98,16 @@ func RunProbes(ctx context.Context, probes []Probe) []ProbeResult {
 		wg.Add(1)
 		go func(i int, p Probe) {
 			defer wg.Done()
+			// A panicking probe is a failed probe, not a dead agent.
+			defer func() {
+				if r := recover(); r != nil {
+					res[i] = ProbeResult{Name: res[i].Name, Err: fmt.Sprintf("panic: %v", r)}
+				}
+			}()
 			cctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
 			defer cancel()
-			r := ProbeResult{Name: p.Name(), OK: true}
+			res[i] = ProbeResult{Name: p.Name()}
+			r := ProbeResult{Name: res[i].Name, OK: true}
 			if err := p.Check(cctx); err != nil {
 				r.OK, r.Err = false, err.Error()
 			}

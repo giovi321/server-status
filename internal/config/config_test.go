@@ -553,6 +553,8 @@ func TestPeersValidation(t *testing.T) {
 		{"rank twice", [][2]string{{"rank: [observer-a, observer-b]", "rank: [observer-a, observer-b, observer-b]"}}, []string{"peers.rank"}},
 		{"rank unknown", [][2]string{{"rank: [observer-a, observer-b]", "rank: [observer-a, observer-b, observer-c]"}}, []string{"peers.rank"}},
 		{"alert", [][2]string{{"alert: always", "alert: sometimes"}}, []string{"alert"}},
+		{"target named controls", [][2]string{{"- name: panopticon", "- name: controls"}, {"panopticon_target: panopticon", "panopticon_target: home"}}, []string{"peers.targets", "controls"}},
+		{"observer named controls", [][2]string{{"- name: observer-b", "- name: controls"}, {"rank: [observer-a, observer-b]", "rank: [observer-a, controls]"}}, []string{"peers.observers", "controls"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

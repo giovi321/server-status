@@ -624,6 +624,10 @@ func (p *PeersConfig) applyDefaults(node string) {
 
 var peerTargetName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
+// reservedPeerName is the key of the peer controls item, so no target or
+// observer may use it.
+const reservedPeerName = "controls"
+
 // peerHostName checks a name that becomes an MQTT topic segment. Upper case is
 // allowed, since host names are.
 func peerHostName(key, v string) error {
@@ -772,6 +776,9 @@ func (p PeersConfig) validate() error {
 		if err := peerHostName(fmt.Sprintf("peers.observers[%d].name", i), o.Name); err != nil {
 			return err
 		}
+		if strings.EqualFold(o.Name, reservedPeerName) {
+			return fmt.Errorf("peers.observers[%d].name %q: reserved for the controls item", i, o.Name)
+		}
 		if names[strings.ToLower(o.Name)] {
 			return fmt.Errorf("peers.observers[%d].name %q: duplicate of this host or another observer", i, o.Name)
 		}
@@ -794,6 +801,9 @@ func (p PeersConfig) validate() error {
 	for i, t := range p.Targets {
 		if !peerTargetName.MatchString(t.Name) {
 			return fmt.Errorf("peers.targets[%d].name %q: must match %s", i, t.Name, peerTargetName)
+		}
+		if t.Name == reservedPeerName {
+			return fmt.Errorf("peers.targets[%d].name %q: reserved for the controls item", i, t.Name)
 		}
 		if names[strings.ToLower(t.Name)] {
 			return fmt.Errorf("peers.targets[%d].name %q: duplicate of another target or an observer", i, t.Name)

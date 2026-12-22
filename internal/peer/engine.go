@@ -47,6 +47,7 @@ type probeSpan struct {
 // swapping or sending.
 type Engine struct {
 	cfg       config.PeersConfig
+	stateDir  string
 	d         Deps
 	tracked   []string // configured targets in config order, then the other observers
 	observers []string // own name, then the configured observers: Decide's observer list
@@ -107,6 +108,7 @@ func New(cfg config.PeersConfig, node, stateDir string, d Deps) (*Engine, error)
 
 	e := &Engine{
 		cfg:      cfg,
+		stateDir: stateDir,
 		d:        d,
 		always:   map[string]bool{},
 		received: map[string]Received{},
@@ -223,13 +225,12 @@ type swapResult struct {
 }
 
 // Tick runs one cycle: probes, view swaps, tracking and, on observers,
-// verdicts and messages.
+// verdicts and messages. Every step that touches engine state runs in its own
+// method that holds mu with a deferred unlock, so a panic in one tick never
+// leaves the engine locked.
 func (e *Engine) Tick(ctx context.Context) {
 	now := e.d.Now()
-	e.mu.Lock()
-	reached := e.reached
-	e.reached = map[string]bool{}
-	e.mu.Unlock()
+	reached := e.takeReached()
 
 	res := RunProbes(ctx, e.probes)
 	// A host with no controls (not an observer) always counts its checks.
@@ -248,39 +249,75 @@ func (e *Engine) Tick(ctx context.Context) {
 			}
 		}
 	}
-
-	e.mu.Lock()
-	e.statuses = e.tracker.Update(now, results)
-	e.controls = controls
-	e.own = e.buildView(now, controls)
-	own := e.own
-	e.mu.Unlock()
+	own := e.applyProbes(now, results, controls)
 
 	// The swap runs after the probes and posts this tick's view, so the peer
 	// decides on fresh statuses. Worst case a tick takes ProbeTimeout plus
 	// swapTimeout (about 15s), inside the shortest interval.
-	swaps := e.swap(ctx, own)
-
-	e.mu.Lock()
 	if len(e.dial) > 0 {
-		dialled := make(map[string][]ProbeResult, len(swaps))
-		for _, s := range swaps {
-			dialled[s.name] = []ProbeResult{{Name: "swap", OK: s.err == nil}}
-			if s.err != nil {
-				e.d.Logf("peer: swap with %s: %v", s.name, s.err)
-				continue
-			}
-			if prev, ok := e.received[s.name]; !ok || s.view.At.After(prev.View.At) {
-				e.received[s.name] = Received{View: s.view, At: s.at}
-			}
-		}
-		e.statuses = e.tracker.Update(now, dialled)
-		e.own = e.buildView(now, controls)
+		e.applySwaps(now, e.swap(ctx, own), controls)
 	}
+
+	msgs := e.decide(now, controls)
+	if len(msgs) == 0 {
+		return
+	}
+	for _, m := range msgs {
+		e.deliver(ctx, m)
+	}
+	e.refreshSent()
+}
+
+// takeReached returns the observers Accept heard from since the previous
+// tick and starts a new set.
+func (e *Engine) takeReached() map[string]bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	reached := e.reached
+	e.reached = map[string]bool{}
+	return reached
+}
+
+// applyProbes feeds the probe results to the tracker and returns the own view
+// built from them.
+func (e *Engine) applyProbes(now time.Time, results map[string][]ProbeResult, controls bool) View {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.statuses = e.tracker.Update(now, results)
+	e.controls = controls
+	e.own = e.buildView(now, controls)
+	return e.own
+}
+
+// applySwaps stores the swap replies and counts a dialled observer as reached
+// only when its reply is newer than the view already held, so a replayed reply
+// cannot keep a dead peer up.
+func (e *Engine) applySwaps(now time.Time, swaps []swapResult, controls bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	dialled := make(map[string][]ProbeResult, len(swaps))
+	for _, s := range swaps {
+		ok := false
+		if s.err != nil {
+			e.d.Logf("peer: swap with %s: %v", s.name, s.err)
+		} else if prev, held := e.received[s.name]; !held || s.view.At.After(prev.View.At) {
+			e.received[s.name] = Received{View: s.view, At: s.at}
+			ok = true
+		}
+		dialled[s.name] = []ProbeResult{{Name: "swap", OK: ok}}
+	}
+	e.statuses = e.tracker.Update(now, dialled)
+	e.own = e.buildView(now, controls)
+}
+
+// decide computes the verdicts and the messages due on an observer, and the
+// metrics on every host.
+func (e *Engine) decide(now time.Time, controls bool) []Message {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if !e.cfg.Observer {
 		e.metrics = e.buildMetrics(nil)
-		e.mu.Unlock()
-		return
+		return nil
 	}
 	views := make(map[string]Received, len(e.received)+1)
 	for k, v := range e.received {
@@ -295,25 +332,22 @@ func (e *Engine) Tick(ctx context.Context) {
 		verdicts = append(verdicts, v)
 		byName[t] = v
 	}
+	e.metrics = e.buildMetrics(byName)
 	panUp := e.cfg.PanopticonTarget != "" && byName[e.cfg.PanopticonTarget].Kind == VerdictUp
 	msgs := e.alerter.SelfControls(now, controls)
-	msgs = append(msgs, e.alerter.Step(now, verdicts, views, panUp)...)
-	e.metrics = e.buildMetrics(byName)
-	e.mu.Unlock()
+	return append(msgs, e.alerter.Step(now, verdicts, views, panUp)...)
+}
 
-	if len(msgs) == 0 {
-		return
-	}
-	for _, m := range msgs {
-		e.deliver(ctx, m)
-	}
+// refreshSent puts this tick's sent records in the own view.
+func (e *Engine) refreshSent() {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.own.Sent = e.alerter.Records()
-	e.mu.Unlock()
 }
 
 // swap exchanges own with every dialled observer at once and returns the
-// results in config order. A reply must come from the dialled observer.
+// results in config order. A reply must come from the dialled observer. A
+// panicking swap is a failed swap.
 func (e *Engine) swap(ctx context.Context, own View) []swapResult {
 	out := make([]swapResult, len(e.dial))
 	var wg sync.WaitGroup
@@ -321,11 +355,16 @@ func (e *Engine) swap(ctx context.Context, own View) []swapResult {
 		wg.Add(1)
 		go func(i int, o config.PeerObserver) {
 			defer wg.Done()
-			r := swapResult{name: o.Name}
+			out[i] = swapResult{name: o.Name}
+			defer func() {
+				if r := recover(); r != nil {
+					out[i] = swapResult{name: o.Name, err: fmt.Errorf("panic: %v", r)}
+				}
+			}()
 			sctx, cancel := context.WithTimeout(ctx, swapTimeout)
 			defer cancel()
 			v, err := e.d.Swap(sctx, strings.TrimRight(o.URL, "/")+SwapPath, own)
-			r.at = e.d.Now()
+			r := swapResult{name: o.Name, at: e.d.Now()}
 			switch {
 			case err != nil:
 				r.err = err
@@ -341,8 +380,9 @@ func (e *Engine) swap(ctx context.Context, own View) []swapResult {
 	return out
 }
 
-// deliver sends one message, or logs it in dry run, and records it as sent on
-// success. A failed send is logged and comes due again on the next tick.
+// deliver sends one message, or logs it in dry run, and records it on success.
+// A dry-run record stays in the local ledger and is never published. A failed
+// send is logged and comes due again on the next tick.
 func (e *Engine) deliver(ctx context.Context, m Message) {
 	if e.cfg.DryRun {
 		e.d.Logf("dry run: %s", m.Text)
@@ -355,12 +395,31 @@ func (e *Engine) deliver(ctx context.Context, m Message) {
 			return
 		}
 	}
-	e.mu.Lock()
-	err := e.alerter.MarkSent(m, e.d.Now())
-	e.mu.Unlock()
-	if err != nil {
+	if err := e.markSent(m, e.d.Now()); err != nil {
 		e.d.Logf("peer: %v", err)
 	}
+}
+
+func (e *Engine) markSent(m Message, at time.Time) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cfg.DryRun {
+		return e.alerter.MarkDryRun(m, at)
+	}
+	return e.alerter.MarkSent(m, at)
+}
+
+// View returns a copy of the latest own view.
+func (e *Engine) View() View {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	v := e.own
+	v.Targets = make(map[string]TargetStatus, len(e.own.Targets))
+	for k, s := range e.own.Targets {
+		v.Targets[k] = s
+	}
+	v.Sent = append([]SentRecord(nil), e.own.Sent...)
+	return v
 }
 
 // Run ticks now and then every interval until ctx ends. A panic in one tick is

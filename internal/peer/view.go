@@ -37,6 +37,9 @@ type SentRecord struct {
 	Severity Severity  `json:"severity"`
 	Kind     string    `json:"kind"` // "problem" or "recovery"
 	At       time.Time `json:"at"`
+	// DryRun marks a record kept in the local ledger only; Alerter.Records
+	// never publishes it.
+	DryRun bool `json:"dry_run,omitempty"`
 }
 
 // DecodeView parses a view body. It rejects bodies over MaxViewBytes, versions
